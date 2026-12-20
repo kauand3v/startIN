@@ -90,6 +90,8 @@ CREATE INDEX IF NOT EXISTS ix_attachment_uses_conversation
 """
 
 _ID = re.compile(r"^[0-9a-f]{32}$")
+#: Rounds of :meth:`AttachmentService.delete_for_conversation` before it gives up.
+_CONVERSATION_ROUNDS = 5
 #: A file left without its row is removed once it is this old (seconds).
 ORPHAN_GRACE_SECONDS = 3600.0
 _MAX_FILENAME_CHARS = 255
@@ -223,11 +225,12 @@ class AttachmentRegistry:
         )
         return [row["attachment_id"] for row in rows]
 
-    def forget_conversation(self, tenant_id: str, conversation_id: str) -> int:
-        """Remove the uses recorded for a conversation."""
+    def forget_use(self, tenant_id: str, conversation_id: str, attachment_id: str) -> int:
+        """Remove a conversation's uses of one attachment (whose row is gone)."""
         return self._db.execute(
-            "DELETE FROM attachment_uses WHERE tenant_id = ? AND conversation_id = ?",
-            (tenant_id, conversation_id),
+            "DELETE FROM attachment_uses "
+            "WHERE tenant_id = ? AND conversation_id = ? AND attachment_id = ?",
+            (tenant_id, conversation_id, attachment_id),
         )
 
     def exists(self, tenant_id: str, attachment_id: str) -> bool:
@@ -495,23 +498,34 @@ class AttachmentService:
         its row goes (so a failure part way still reports those deleted).
         Returns the ids deleted now (those already deleted are not counted).
         A database error is raised; a file that cannot be removed is left to
-        the purge."""
+        the purge.
+
+        Uses recorded meanwhile (a run of the conversation admitted while a
+        file was being removed) are deleted too: it returns only once the
+        conversation has no use left, checked with no await before the
+        return, so a caller that deletes the conversation right after leaves
+        no attachment behind. After a few rounds it gives up (raises)."""
         deleted: builtins.list[str] = []
-        for attachment_id in self.registry.used_in_conversation(tenant_id, conversation_id):
-            if not self.registry.delete(tenant_id, attachment_id):
-                continue  # already deleted
-            deleted.append(attachment_id)
-            if on_deleted is not None:
-                on_deleted(attachment_id)
-            try:
-                await asyncio.to_thread(self.files.delete, tenant_id, attachment_id)
-            except OSError as exc:
-                logger.error(
-                    "attachment file removal failed, the purge will retry error=%s",
-                    _errno_name(exc),
-                )
-        self.registry.forget_conversation(tenant_id, conversation_id)
-        return deleted
+        for _ in range(_CONVERSATION_ROUNDS):
+            used = self.registry.used_in_conversation(tenant_id, conversation_id)
+            if not used:
+                return deleted
+            for attachment_id in used:
+                if not self.registry.delete(tenant_id, attachment_id):
+                    # No row (already gone): drop the stale use.
+                    self.registry.forget_use(tenant_id, conversation_id, attachment_id)
+                    continue
+                deleted.append(attachment_id)
+                if on_deleted is not None:
+                    on_deleted(attachment_id)
+                try:
+                    await asyncio.to_thread(self.files.delete, tenant_id, attachment_id)
+                except OSError as exc:
+                    logger.error(
+                        "attachment file removal failed, the purge will retry error=%s",
+                        _errno_name(exc),
+                    )
+        raise RuntimeError("attachments kept being added to the conversation while deleting it")
 
     def purge(self) -> int:
         """Delete expired attachments and stray files. Returns how many

@@ -123,7 +123,7 @@ from app.agents import (
 )
 from app.agents.guardian import describe as describe_findings
 from app.core.lifecycle import ShuttingDownError
-from app.core.llm import ImageInput, Usage, is_transient
+from app.core.llm import ImageInput, Usage, image_gate, is_transient
 from app.core.tenancy import validate_tenant_id
 from app.knowledge.citations import Citation, CitationRegistry
 from app.observability.metrics import Metrics
@@ -385,6 +385,7 @@ class Orchestrator:
         on_finish: RunCallback | None = None,
         actor: str | None = None,
         attachments: list[RunAttachment] | None = None,
+        before_start: Callable[[Run], None] | None = None,
     ) -> Run:
         """Start a run in the background and return it immediately.
 
@@ -395,6 +396,10 @@ class Orchestrator:
         before it started, which is returned already failed); its errors are
         logged. Raises :class:`~app.core.lifecycle.ShuttingDownError` once
         :meth:`drain` has started.
+
+        ``before_start`` is called with the stored run before it can start
+        (e.g. to record which attachments it uses); if it raises, the run is
+        failed without starting and the error is raised.
         """
         self._check_accepting()
         self.check_images(attachments, agent=agent, tenant_id=tenant_id)
@@ -406,8 +411,20 @@ class Orchestrator:
             attachments=attachments,
         )
         if not run.finished:
+            self._before_start(run, before_start)
             self._start_background(run, agent, on_finish)
         return run
+
+    def _before_start(self, run: Run, before_start: Callable[[Run], None] | None) -> None:
+        if before_start is None:
+            return
+        try:
+            before_start(run)
+        except Exception as exc:
+            run.fail(f"not started: {type(exc).__name__}")
+            self._persist(run)
+            logger.warning("run not started run_id=%s error=%s", run.id, type(exc).__name__)
+            raise
 
     def _check_accepting(self) -> None:
         if not self.accepting:
@@ -419,6 +436,7 @@ class Orchestrator:
         *,
         actor: str | None = None,
         on_finish: RunCallback | None = None,
+        before_start: Callable[[Run], None] | None = None,
     ) -> Run:
         """Start, in the background, a new run that picks up ``source``.
 
@@ -431,7 +449,7 @@ class Orchestrator:
         ``ValueError`` when ``source`` cannot be resumed, and the errors of
         :meth:`create_run` (e.g. ``LookupError`` when its conversation was
         deleted), and :class:`~app.core.lifecycle.ShuttingDownError` once
-        :meth:`drain` has started.
+        :meth:`drain` has started. ``before_start`` is as for :meth:`submit`.
         """
         self._check_accepting()
         source.check_resumable()
@@ -463,6 +481,7 @@ class Orchestrator:
                 },
             )
         logger.info("run resumed run_id=%s resumed_from=%s", run.id, source.id)
+        self._before_start(run, before_start)
         self._start_background(run, None, on_finish)
         return run
 
@@ -988,7 +1007,8 @@ class Orchestrator:
                 state.attempts += 1
                 error: AgentError | None = None
                 try:
-                    result = await asyncio.wait_for(agent.run(task), timeout=timeout)
+                    with image_gate(lambda: self._may_send_images(run)):
+                        result = await asyncio.wait_for(agent.run(task), timeout=timeout)
                 except TimeoutError:
                     state.fail(f"timed out after {timeout:g}s", usage=spent)
                 except AgentError as exc:

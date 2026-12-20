@@ -241,3 +241,44 @@ def test_a_file_that_cannot_be_removed_is_left_to_the_purge(service, caplog):
     assert deleted == [record.id]
     assert service.list("acme") == []
     assert "the purge will retry" in caplog.text
+
+
+def test_uses_recorded_while_deleting_are_deleted_too(service):
+    first, joined = upload(service), upload(service)
+    service.record_use("acme", [first.id], run_id="r1", conversation_id="c1")
+    real_delete = service.files.delete
+    calls = []
+
+    def a_run_joins_meanwhile(tenant_id, attachment_id):
+        # A run of c1 admitted while the first file was being removed.
+        calls.append(attachment_id)
+        if len(calls) == 1:
+            service.record_use("acme", [joined.id], run_id="r2", conversation_id="c1")
+        real_delete(tenant_id, attachment_id)
+
+    with mock.patch.object(service.files, "delete", side_effect=a_run_joins_meanwhile):
+        deleted = asyncio.run(service.delete_for_conversation("acme", "c1"))
+    assert deleted == [first.id, joined.id]
+    assert service.list("acme") == []
+    assert service.registry.used_in_conversation("acme", "c1") == []
+
+
+def test_a_stale_use_is_dropped_and_endless_additions_give_up(service):
+    # A use whose attachment row is gone (written by hand here) is dropped.
+    service.registry._db.execute(
+        "INSERT INTO attachment_uses VALUES (?, 'acme', 'r1', 'c1', '2026-12-18T12:00:00+00:00')",
+        ("f" * 32,),
+    )
+    assert asyncio.run(service.delete_for_conversation("acme", "c1")) == []
+    assert service.registry.used_in_conversation("acme", "c1") == []
+
+    service.record_use("acme", [upload(service).id], run_id="r0", conversation_id="c2")
+
+    def another_one_every_time(tenant_id, attachment_id):
+        service.record_use("acme", [upload(service).id], run_id=attachment_id, conversation_id="c2")
+
+    with (
+        mock.patch.object(service.files, "delete", side_effect=another_one_every_time),
+        pytest.raises(RuntimeError, match="kept being added"),
+    ):
+        asyncio.run(service.delete_for_conversation("acme", "c2"))

@@ -31,6 +31,7 @@ from .errors import (
     AllModelsFailedError,
     AuthenticationError,
     ConfigurationError,
+    ImagesWithheldError,
     InvalidRequestError,
     LLMError,
     ModelLacksVisionError,
@@ -44,7 +45,14 @@ from .providers.anthropic import AnthropicProvider
 from .providers.google import GoogleProvider
 from .providers.ollama import OllamaProvider
 from .providers.openai import OpenAIProvider
-from .router import CircuitOpenError, ModelRouter, ProviderRegistry, RoutedClient, circuit_logger
+from .router import (
+    CircuitOpenError,
+    ModelRouter,
+    ProviderRegistry,
+    RoutedClient,
+    circuit_logger,
+    image_gate,
+)
 from .types import (
     ChatRequest,
     ChatResponse,
@@ -145,6 +153,8 @@ __all__ = [
     "LLMSettings",
     "Message",
     "ModelLacksVisionError",
+    "ImagesWithheldError",
+    "image_gate",
     "ModelRef",
     "ModelRouter",
     "OllamaProvider",

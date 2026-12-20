@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Protocol
 
 from app.core.cache import Cache, cache_key
@@ -17,6 +19,7 @@ from .circuit import CircuitBreakers, CircuitState
 from .errors import (
     AllModelsFailedError,
     ConfigurationError,
+    ImagesWithheldError,
     ModelLacksVisionError,
     ProviderError,
     ProviderResponseError,
@@ -25,6 +28,34 @@ from .errors import (
 from .types import ChatRequest, ChatResponse, ModelRef, Usage
 
 logger = logging.getLogger(__name__)
+
+#: Asked before every model call that carries images (Phase 7.2b); set by
+#: :func:`image_gate` around the work that may send them.
+_image_gate: ContextVar[Callable[[], bool] | None] = ContextVar("llm_image_gate", default=None)
+
+
+@contextmanager
+def image_gate(allowed: Callable[[], bool]) -> Iterator[None]:
+    """Within this block, every attempt to send a request with images (each
+    round of a tool loop, each fallback model) first calls ``allowed``; when
+    it answers ``False`` the call raises :class:`~.errors.ImagesWithheldError`
+    instead. The orchestrator uses it so that a withdrawn consent stops a
+    task's images at the next model call."""
+    token = _image_gate.set(allowed)
+    try:
+        yield
+    finally:
+        _image_gate.reset(token)
+
+
+def _check_image_gate(request: ChatRequest) -> None:
+    if not request.image_count:
+        return
+    allowed = _image_gate.get()
+    if allowed is not None and not allowed():
+        raise ImagesWithheldError(
+            "the request's images were not sent: their use is not allowed now"
+        )
 
 
 class ProviderRegistry:
@@ -266,6 +297,7 @@ class ModelRouter:
                 self._skipped(ref)
                 logger.info("llm model skipped model=%s reason=circuit_open", ref)
                 continue
+            _check_image_gate(request)
             attempt += 1
             provider = self.registry.get(ref.provider)
             with span(

@@ -159,6 +159,7 @@ async def start_run(
             conversation_id=body.conversation_id,
             actor=principal.id,
             attachments=attachments,
+            before_start=lambda run: record_use(request, run, principal=principal),
         )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
@@ -166,7 +167,6 @@ async def start_run(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    record_use(request, run, principal=principal)
     return run
 
 
@@ -303,11 +303,14 @@ async def resume_run(
             raise resume_conflict() from None
     _check_capacity(orchestrator, settings, metrics, tenant_id)
     try:
-        run = orchestrator.resume(source, actor=principal.id)
+        run = orchestrator.resume(
+            source,
+            actor=principal.id,
+            before_start=lambda run: record_use(request, run, principal=principal),
+        )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except (LookupError, ValueError) as exc:
         # e.g. the run's conversation was deleted since it ran.
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    record_use(request, run, principal=principal)
     return run

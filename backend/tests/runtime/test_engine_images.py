@@ -379,3 +379,46 @@ def test_text_runs_never_ask_for_consent():
     orch = orchestrator([SeeingAgent("analyst")], loader=loader)
     run = asyncio.run(orch.run("o", agent="analyst", tenant_id="acme", actor="key:1"))
     assert run.status is RunStatus.COMPLETED and loader.consent_checks == []
+
+
+def test_consent_withdrawn_during_a_task_stops_the_next_model_call():
+    from app.core.llm import ProviderUnavailableError, VisionModels
+
+    loader = Loader()
+
+    class WithdrawsThenFails(LLMProvider):
+        name = "ollama"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, request, model):
+            self.calls += 1
+            loader.consent = False  # withdrawn while this call was in flight
+            raise ProviderUnavailableError("ollama", "down")
+
+    class Fallback(LLMProvider):
+        name = "openai"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, request, model):
+            self.calls += 1
+            return ChatResponse(content="described", provider="openai", model=model)
+
+    first, fallback = WithdrawsThenFails(), Fallback()
+    router = ModelRouter(
+        ProviderRegistry([first, fallback]),
+        "ollama/llava",
+        ["openai/gpt-4o"],
+        vision=VisionModels(["ollama/llava"]),
+    )
+    analyst = LLMAgent("analyst", "d", "SYS", router.for_route("analyst"))
+    orch = orchestrator([analyst], loader=loader)
+    run = asyncio.run(
+        orch.run("o", agent="analyst", tenant_id="acme", attachments=[A1], actor="key:1")
+    )
+    assert run.status is RunStatus.FAILED
+    assert first.calls == 1 and fallback.calls == 0
+    assert "images were not sent" in run.tasks[0].error

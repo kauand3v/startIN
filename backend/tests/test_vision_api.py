@@ -8,6 +8,7 @@ import asyncio
 import base64
 import logging
 import sqlite3
+from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -407,6 +408,27 @@ def test_a_conversation_whose_images_cannot_be_deleted_is_kept(world):
     deleted = [e.target_id for e in world.events("attachment.deleted")]
     assert sorted(deleted) == sorted([a, b]) and len(deleted) == 2
     assert [e.target_id for e in world.events("conversation.deleted")] == [conversation]
+
+
+def test_a_run_whose_use_cannot_be_recorded_is_not_started(world):
+    registry = world.runtime.attachments.registry
+    with world.client() as c:
+        photo = uploaded(c, world.alice)
+        consent(c, world.alice)
+        real = registry.record_uses
+        registry.record_uses = mock.Mock(side_effect=sqlite3.OperationalError("disk I/O error"))
+        refused = start(c, world.alice, [photo])
+        registry.record_uses = real
+        runs = c.get(RUNS, headers=bearer(world.alice)).json()
+        run = c.get(f"{RUNS}/{runs[0]['id']}", headers=bearer(world.alice)).json()
+
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "attachment_storage_unavailable"
+    # The run is kept, failed before it could start: no image left the server.
+    assert len(runs) == 1
+    assert run["status"] == "failed" and run["error"] == "not started: MediaUnavailableError"
+    assert world.provider.calls == []
+    assert world.events("attachment.used") == []
 
 
 def test_a_resumed_run_sees_its_images_again(world):

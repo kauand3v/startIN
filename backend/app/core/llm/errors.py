@@ -65,6 +65,12 @@ class ModelLacksVisionError(LLMError):
         )
 
 
+class ImagesWithheldError(LLMError):
+    """A request's images were not sent (Phase 7.2b): the image gate of the
+    current task (:func:`~.router.image_gate`) said no, e.g. the caller
+    withdrew consent. Final: no model was called."""
+
+
 class AllModelsFailedError(LLMError):
     """Every model in the primary + fallback chain failed."""
 

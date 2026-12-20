@@ -16,8 +16,12 @@ order (the error in brackets):
 6. the caller accepted the current image processing notice (``428
    consent_required``).
 
-Once the run is created, its use of each attachment is recorded (so deleting
-its conversation deletes them) and audited (``attachment.used``).
+Once the run is created, and before it can start, its use of each
+attachment is recorded (so deleting its conversation deletes them) and
+audited (``attachment.used``). If that record cannot be written, the run is
+failed without starting and the request answers ``503
+attachment_storage_unavailable``: a run is never given images whose use was
+not recorded.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ from fastapi import HTTPException, Request, status
 from app.api.deps import get_audit, require
 from app.core.config import Settings
 from app.multimodal import AttachmentService, ModalityNotAllowedError, MultimodalRuntime
-from app.multimodal.errors import MediaRejectedError
+from app.multimodal.errors import MediaRejectedError, MediaUnavailableError
 from app.multimodal.formats import Modality
 from app.orchestration import ImageInputError, Orchestrator, Run, RunAttachment
 from app.security import Permission, Principal
@@ -101,19 +105,26 @@ def resolve_attachments(
 
 
 def record_use(request: Request, run: Run, *, principal: Principal) -> None:
-    """Record and audit that ``run`` was given its attachments."""
-    runtime: MultimodalRuntime | None = getattr(request.app.state, "multimodal", None)
-    if not run.attachments or run.tenant_id is None or runtime is None:
+    """Record and audit that ``run`` was given its attachments (called
+    before the run can start: raises if the record cannot be written)."""
+    if not run.attachments:
         return
+    runtime: MultimodalRuntime | None = getattr(request.app.state, "multimodal", None)
+    service = runtime.attachments if runtime is not None else None
+    if service is None or run.tenant_id is None:  # resolve_attachments refused these
+        raise MediaUnavailableError(
+            "attachment storage is unavailable", code="attachment_storage_unavailable"
+        )
     ids = [item.id for item in run.attachments]
-    if runtime.attachments is not None:
-        try:
-            runtime.attachments.record_use(
-                run.tenant_id, ids, run_id=run.id, conversation_id=run.conversation_id
-            )
-        except Exception:
-            # The run goes on; the attachments still expire on time.
-            logger.exception("attachment use not recorded run_id=%s", run.id)
+    try:
+        service.record_use(run.tenant_id, ids, run_id=run.id, conversation_id=run.conversation_id)
+    except Exception:
+        logger.exception("attachment use not recorded, the run is not started run_id=%s", run.id)
+        raise MediaUnavailableError(
+            "the run's use of its attachments could not be recorded, so it was not started: "
+            "try again",
+            code="attachment_storage_unavailable",
+        ) from None
     details: dict[str, str | int] = {"attachments": ",".join(ids), "count": len(ids)}
     if run.resumed_from is not None:
         details["resumed_from"] = run.resumed_from

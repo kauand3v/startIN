@@ -631,10 +631,17 @@ with nothing sent anywhere, unless:
    has a model that can see images (`422 model_lacks_vision`);
 7. the caller accepted the current image notice (`428 consent_required`).
 
-Consent is checked again when the run starts and before each task's attempt:
-once the caller withdraws it (`DELETE /api/v1/vision/consent`), the run's
-images are not sent to any further task, and the tasks that needed them
-fail. A model request already sent cannot be recalled.
+Consent is checked again when the run starts, before each task's attempt,
+and before every model call that carries images (each round of an agent's
+tool loop, each fallback model): once the caller withdraws it (`DELETE
+/api/v1/vision/consent`), the run's images are not sent again, and the
+tasks that needed them fail. A model request already sent cannot be
+recalled.
+
+The run's use of each attachment is recorded before the run can start. If
+that record cannot be written, the run is failed without starting and the
+request answers `503 attachment_storage_unavailable`, so no run is given
+images that deleting its conversation would miss.
 
 When the run starts, its images are read from the attachment store in an
 `images` span; if one was deleted or expired in between, or does not match
@@ -699,9 +706,10 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
 
 - Deleting a conversation (`DELETE /api/v1/conversations/{id}`) deletes the
   attachments its runs were given, rows and files, each audited as
-  `attachment.deleted` with `reason: conversation_deleted`. They go first:
-  if that fails, the conversation is kept and the request answers `503
-  attachment_storage_unavailable`, so deleting it again deletes both. An
+  `attachment.deleted` with `reason: conversation_deleted`. They go first,
+  including those of runs of the conversation admitted while it is being
+  deleted: if that fails, the conversation is kept and the request answers
+  `503 attachment_storage_unavailable`, so deleting it again deletes both. An
   attachment used in several conversations goes with the first one
   deleted. While `ATTACHMENTS_ENABLED` is off the attachment store is not
   built, so deleting a conversation then leaves its attachments in place

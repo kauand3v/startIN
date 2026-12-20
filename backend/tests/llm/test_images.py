@@ -18,6 +18,7 @@ from app.core.llm import (
     ChatResponse,
     GoogleProvider,
     ImageInput,
+    ImagesWithheldError,
     LLMProvider,
     LLMSettings,
     Message,
@@ -27,7 +28,9 @@ from app.core.llm import (
     OllamaProvider,
     OpenAIProvider,
     ProviderRegistry,
+    ProviderUnavailableError,
     VisionModels,
+    image_gate,
 )
 from app.observability.tracing import Trace, use_trace
 
@@ -350,3 +353,31 @@ def test_the_cache_keys_images_by_hash_never_by_their_bytes():
 def test_forgetting_a_request_without_a_model_that_sees_images_does_nothing():
     r, _ = router("ollama/llama3.1", cache=Cache(MemoryCache(), "llm", 60))
     asyncio.run(r.forget(with_images(png())))  # no error, nothing to drop
+
+
+# -- the image gate ---------------------------------------------------------
+
+
+def test_the_image_gate_is_asked_before_every_attempt_with_images():
+    class Down(Recording):
+        async def chat(self, request, model):
+            self.calls.append((model, request))
+            raise ProviderUnavailableError(self.name, "down")
+
+    registry = ProviderRegistry([Down("ollama"), Recording("openai")])
+    r = ModelRouter(
+        registry,
+        "ollama/llava",
+        ["openai/gpt-4o"],
+        vision=VisionModels(["ollama/llava"]),
+    )
+    answers = iter([True, False])  # consent withdrawn while the first model failed
+    with image_gate(lambda: next(answers)), pytest.raises(ImagesWithheldError):
+        asyncio.run(r.chat(with_images(png())))
+    assert [m for m, _ in registry.get("ollama").calls] == ["llava"]
+    assert registry.get("openai").calls == []  # the fallback never got the image
+
+    with image_gate(lambda: False):
+        text = asyncio.run(r.chat(ChatRequest(messages=[Message(role="user", content="hi")])))
+        assert text.content == "gpt-4o saw 0"  # text requests are not gated
+    assert asyncio.run(r.chat(with_images(png()))).content == "gpt-4o saw 1"  # no gate set
