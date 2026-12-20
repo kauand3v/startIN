@@ -45,6 +45,9 @@ code                               status  meaning
 ``attachment_quota_exceeded``      409     the tenant keeps the most attachments
                                            allowed
 ``attachment_storage_unavailable`` 503     attachments cannot be written or read
+``too_many_attachments``           422     a run was given more images than
+                                           ``IMAGE_INPUT_MAX_PER_RUN``
+``model_lacks_vision``             422     no model the run may use can see images
 ``client_disconnected``            499     the client left before the answer (logged
                                            only: nobody receives it)
 =================================  ======  ===========================================

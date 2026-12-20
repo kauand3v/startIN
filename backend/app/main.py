@@ -23,6 +23,7 @@ from app.api.routes import (
     slack,
     tools,
     usage,
+    vision,
 )
 from app.api.routes import metrics as metrics_routes
 from app.core.config import Settings, get_settings
@@ -98,9 +99,11 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     from app.knowledge import DocumentStore, KnowledgeSettings, QdrantVectorStore
     from app.memory import MemorySettings, SQLiteRunStore
     from app.multimodal import (
+        AttachmentImages,
         MultimodalSettings,
         build_attachment_service,
         build_multimodal_runtime,
+        image_notice,
     )
     from app.multimodal.providers import build_speech_providers
     from app.observability.usage import SQLiteUsageStore
@@ -273,6 +276,16 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
                 default_dir=Path(settings.sqlite_path).resolve().parent / "attachments",
                 audit=audit_log,
             )
+        if settings.image_input_enabled and multimodal.attachments is not None:
+            # Runs may be given attachments: the orchestrator reads them, and
+            # the notice names every model they may be sent to.
+            orchestrator.images = AttachmentImages(multimodal.attachments)
+            multimodal.image_notice = image_notice(orchestrator.image_destinations(), mm_settings)
+            if multimodal.image_notice is None:
+                logger.warning(
+                    "IMAGE_INPUT_ENABLED is on but no agent's models can see images: "
+                    "runs with attachments are refused (see VISION_MODELS)"
+                )
 
     slack = None
     if slack_client is not None and (slack_settings.events_enabled or notifier is not None):
@@ -450,6 +463,8 @@ def create_app(
         app.include_router(audio.router)
     if settings.attachments_enabled:
         app.include_router(attachments.router)
+    if settings.image_input_enabled:
+        app.include_router(vision.router)
     return app
 
 

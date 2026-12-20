@@ -12,10 +12,12 @@ from app.observability.tracing import span
 from app.observability.usage import current_scope
 
 from .base import LLMProvider
+from .capabilities import VisionModels
 from .circuit import CircuitBreakers, CircuitState
 from .errors import (
     AllModelsFailedError,
     ConfigurationError,
+    ModelLacksVisionError,
     ProviderError,
     ProviderResponseError,
     ProviderUnavailableError,
@@ -107,6 +109,12 @@ class ModelRouter:
     (no tool calls, not cut short) is stored under the tenant, the chain and
     the whole request, and the same request of the same tenant gets it back
     without calling a model: no tokens are used, so the answer's usage is 0.
+    Images (Phase 7.2b) are part of the key by their SHA-256 only.
+
+    **Images.** A request whose messages carry images uses only the models
+    of its chain that ``vision`` (:class:`~.capabilities.VisionModels`) says
+    can see them, in the same order; with none,
+    :class:`~.errors.ModelLacksVisionError` is raised before any call.
 
     Every attempt is an ``llm.chat`` span in the current run's trace (so
     fallbacks show as several spans; skipped models and cache hits show as
@@ -126,8 +134,11 @@ class ModelRouter:
         metrics: LLMCallObserver | None = None,
         usage: UsageRecorder | None = None,
         may_cache: Callable[[str], bool] | None = None,
+        vision: VisionModels | None = None,
     ):
         self.registry = registry
+        #: Which models can see images (the built-in table by default).
+        self.vision = vision or VisionModels()
         self.metrics = metrics
         self.usage = usage
         self.breakers = breakers
@@ -164,6 +175,28 @@ class ModelRouter:
                 chain.append(ref)
         return chain
 
+    def vision_chain(
+        self, model: ModelRef | str | None = None, *, route: str | None = None
+    ) -> list[ModelRef]:
+        """The models of the chain that can be given images, in order."""
+        return [ref for ref in self.chain(model, route=route) if self.vision.supports(ref)]
+
+    def _chain_for(
+        self, request: ChatRequest, model: ModelRef | str | None, route: str | None
+    ) -> list[ModelRef]:
+        chain = self.chain(model, route=route)
+        if not request.image_count:
+            return chain
+        seeing = [ref for ref in chain if self.vision.supports(ref)]
+        if not seeing:
+            raise ModelLacksVisionError([str(ref) for ref in chain])
+        if len(seeing) < len(chain):
+            logger.info(
+                "llm models without vision left out models=%s",
+                ",".join(str(ref) for ref in chain if ref not in seeing),
+            )
+        return seeing
+
     def for_route(self, route: str) -> RoutedClient:
         """A chat client whose requests use ``route``'s chain (given to each agent)."""
         return RoutedClient(self, route)
@@ -175,7 +208,7 @@ class ModelRouter:
         *,
         route: str | None = None,
     ) -> ChatResponse:
-        chain = self.chain(model, route=route)
+        chain = self._chain_for(request, model, route)
         key = self._cache_key(request, chain)
         if key is not None:
             cached = await self._cached(key, route)
@@ -200,7 +233,11 @@ class ModelRouter:
         """Drop the cached answer to ``request``, if any: the caller found it
         unusable (e.g. not valid JSON), so the same request must ask a model
         again instead of replaying it."""
-        key = self._cache_key(request, self.chain(model, route=route))
+        try:
+            chain = self._chain_for(request, model, route)
+        except ModelLacksVisionError:
+            return  # never asked, so never cached
+        key = self._cache_key(request, chain)
         if key is not None:
             await self.cache.delete(key)  # type: ignore[union-attr]
 
@@ -240,6 +277,8 @@ class ModelRouter:
                 tools=len(request.tools),
                 route=route,
                 skipped=",".join(skipped) or None,
+                # Only on calls with images, so text-only spans are unchanged.
+                **({"images": request.image_count} if request.image_count else {}),
             ) as attempt_span:
                 started = time.perf_counter()
                 try:
@@ -420,6 +459,10 @@ class RoutedClient:
 
     async def forget(self, request: ChatRequest, model: ModelRef | str | None = None) -> None:
         await self.router.forget(request, model, route=self.route)
+
+    def vision_chain(self, model: ModelRef | str | None = None) -> list[ModelRef]:
+        """The models of this route that can be given images (Phase 7.2b)."""
+        return self.router.vision_chain(model, route=self.route)
 
 
 #: Finish reasons that mean the answer was cut short: never cached.

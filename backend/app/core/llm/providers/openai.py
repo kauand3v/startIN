@@ -1,6 +1,9 @@
 """Adapter for the OpenAI Chat Completions API.
 
-``base_url`` can point at any OpenAI-compatible server.
+``base_url`` can point at any OpenAI-compatible server. A user message with
+images (Phase 7.2b) is sent as content parts: one ``image_url`` part per
+image, as a ``data:`` URL, then the text; messages without images keep a
+plain text content.
 """
 
 from __future__ import annotations
@@ -126,6 +129,14 @@ class OpenAIProvider(HTTPProvider, EmbeddingProvider):
 def _wire_message(message: Message) -> dict[str, Any]:
     """A neutral message in Chat Completions format."""
     wire: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.images:
+        wire["content"] = [
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{image.media_type};base64,{image.base64()}"},
+            }
+            for image in message.images
+        ] + [{"type": "text", "text": message.content}]
     if message.role == "assistant" and message.tool_calls:
         wire["content"] = message.content or None
         wire["tool_calls"] = [

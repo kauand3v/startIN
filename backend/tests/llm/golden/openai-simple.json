@@ -1,0 +1,1 @@
+{"model":"gpt-4o","messages":[{"role":"system","content":"You are terse."},{"role":"user","content":"Olá — quanto é 2+2? é 😀"}],"temperature":0.2,"max_completion_tokens":50}

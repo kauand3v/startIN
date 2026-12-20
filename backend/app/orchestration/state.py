@@ -27,6 +27,7 @@ from app.observability.tracing import Span, new_trace_id
 from app.observability.usage import RunCost
 from app.tools import ToolCallRecord, ToolCallStatus
 
+from .images import RunAttachment
 from .plan import Plan
 
 
@@ -160,6 +161,9 @@ class Run(BaseModel):
     created_by: str | None = None
     #: The failed or cancelled run this one resumes (see :meth:`resume_from`).
     resumed_from: str | None = None
+    #: Images the run was given (Phase 7.2b): references to its tenant's
+    #: attachments, never their content. Empty for a text-only run.
+    attachments: list[RunAttachment] = Field(default_factory=list)
     status: RunStatus = RunStatus.PLANNING
     plan: Plan | None = None
     tasks: list[TaskState] = Field(default_factory=list)

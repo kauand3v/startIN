@@ -6,11 +6,16 @@ key). Create a conversation, then start runs with its ``conversation_id``
 (``POST /api/v1/runs``): each run receives the recent messages, and each
 completed run adds its objective and result. Creating and deleting a
 conversation are audited.
+
+Deleting a conversation also deletes the image attachments its runs were
+given (Phase 7.2b), each audited as ``attachment.deleted``.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.api.deps import (
     CurrentPrincipal,
@@ -22,6 +27,8 @@ from app.api.deps import (
 )
 from app.memory import Conversation, ConversationMessage, ConversationStore
 from app.security import AuditLog, Permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/conversations",
@@ -95,6 +102,7 @@ async def get_conversation(
 )
 async def delete_conversation(
     conversation_id: str,
+    request: Request,
     principal: CurrentPrincipal,
     tenant_id: TenantId,
     store: ConversationStore = Depends(get_conversations),  # noqa: B008
@@ -109,4 +117,30 @@ async def delete_conversation(
         target_type="conversation",
         target_id=conversation_id,
     )
+    await _delete_attachments(request, audit, principal.id, tenant_id, conversation_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _delete_attachments(
+    request: Request, audit: AuditLog, actor: str, tenant_id: str, conversation_id: str
+) -> None:
+    """Delete the attachments the conversation's runs were given (Phase 7.2b)."""
+    runtime = getattr(request.app.state, "multimodal", None)
+    service = runtime.attachments if runtime is not None else None
+    if service is None:
+        return
+    try:
+        deleted = await service.delete_for_conversation(tenant_id, conversation_id)
+    except Exception:
+        # The conversation is gone; its attachments still expire on time.
+        logger.exception("conversation attachments not deleted")
+        return
+    for attachment_id in deleted:
+        audit.record(
+            "attachment.deleted",
+            actor=actor,
+            tenant_id=tenant_id,
+            target_type="attachment",
+            target_id=attachment_id,
+            details={"reason": "conversation_deleted", "conversation_id": conversation_id},
+        )

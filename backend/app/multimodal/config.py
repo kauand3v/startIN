@@ -47,6 +47,13 @@ Image attachments (Phase 7.2a, with ``ATTACHMENTS_ENABLED``):
 - ``ATTACHMENTS_MAX_PER_TENANT``: attachments a tenant may keep at once
   (default ``1000``).
 
+Images for models (Phase 7.2b, with ``IMAGE_INPUT_ENABLED``):
+
+- ``IMAGE_INPUT_MAX_PER_RUN``: images one run may be given (default ``5``,
+  at most ``20``).
+- ``IMAGE_NOTICE_EXTRA``: text appended to the image processing notice
+  (e.g. the provider's terms for your account); changes its version.
+
 The speech-to-text adapter of Phase 7.1 is OpenAI's (``openai/<model>``, with
 ``OPENAI_API_KEY``); a model of another provider is refused at startup.
 """
@@ -99,6 +106,9 @@ class MultimodalSettings(BaseModel):
     attachments_dir: str | None = Field(default=None, max_length=500)
     attachments_retention_days: float = Field(default=7.0, gt=0, le=365)
     attachments_max_per_tenant: int = Field(default=1000, ge=1, le=1_000_000)
+    # Images for models (Phase 7.2b, with IMAGE_INPUT_ENABLED).
+    image_input_max_per_run: int = Field(default=5, ge=1, le=20)
+    image_notice_extra: str | None = Field(default=None, max_length=4000)
 
     @field_validator("audio_formats", "image_formats", mode="before")
     @classmethod
@@ -198,6 +208,8 @@ class MultimodalSettings(BaseModel):
             "attachments_dir": "ATTACHMENTS_DIR",
             "attachments_retention_days": "ATTACHMENTS_RETENTION_DAYS",
             "attachments_max_per_tenant": "ATTACHMENTS_MAX_PER_TENANT",
+            "image_input_max_per_run": "IMAGE_INPUT_MAX_PER_RUN",
+            "image_notice_extra": "IMAGE_NOTICE_EXTRA",
         }
         values: dict[str, object] = {
             field: value for field, key in keys.items() if (value := env.get(key, "").strip())

@@ -7,6 +7,8 @@ Translation from the provider-neutral types:
   ``functionCall`` part, and each ``tool`` message a ``functionResponse``
   part in a ``user`` turn (consecutive results share one turn).
 - Tool schemas are sent as ``parametersJsonSchema`` (full JSON Schema).
+- A user message's images (Phase 7.2b) are ``inlineData`` parts placed
+  before its text part.
 - Gemini returns a *thought signature* with function calls that must be
   sent back with them; it is kept on :attr:`ToolCall.signature`. Calls made
   by another model (after a fallback) have none, and are sent with the
@@ -235,7 +237,10 @@ def _wire_contents(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
             turn_ids = {
                 call.id for call in message.tool_calls if call.issued_by == GoogleProvider.name
             }
-        parts: list[dict[str, Any]] = []
+        parts: list[dict[str, Any]] = [
+            {"inlineData": {"mimeType": image.media_type, "data": image.base64()}}
+            for image in message.images
+        ]
         if message.content:
             parts.append({"text": message.content})
         for index, call in enumerate(message.tool_calls if role == "model" else ()):

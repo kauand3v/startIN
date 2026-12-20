@@ -142,7 +142,9 @@ class KnowledgeAgent(LLMAgent):
         return ChatRequest(
             messages=[
                 Message(role="system", content=self.system_prompt),
-                Message(role="user", content=f"{render_task(task)}\n\n{context}"),
+                Message(
+                    role="user", content=f"{render_task(task)}\n\n{context}", images=task.images
+                ),
             ],
             temperature=self._temperature,
             max_tokens=self._max_tokens,

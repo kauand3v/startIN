@@ -1,0 +1,1 @@
+{"model":"llama3.1","messages":[{"role":"system","content":"You are terse."},{"role":"user","content":"Olá — quanto é 2+2? é 😀"}],"stream":false,"options":{"temperature":0.2,"num_predict":50}}

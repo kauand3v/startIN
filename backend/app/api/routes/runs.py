@@ -34,13 +34,20 @@ Execution controls (Phase 5), with the ``runs:write`` permission:
   counts against the same limits as a new run. ``409`` when the run cannot
   be resumed (completed, still in progress, or stopped before it had a
   plan).
+
+Images (Phase 7.2b, ``IMAGE_INPUT_ENABLED``): ``attachments`` names image
+attachments of the tenant that the agents are given with the objective,
+labelled A1, A2... in the order given. See :mod:`app.api.image_runs` for
+the checks (permission, tenant modality, limit, vision, consent) and their
+errors. The run keeps references to them (``attachments``), never the
+images; resuming it needs them still to exist (``409`` otherwise).
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -51,8 +58,10 @@ from app.api.deps import (
     get_orchestrator,
     require,
 )
+from app.api.image_runs import record_use, resolve_attachments, resume_conflict
 from app.core.config import Settings, get_settings
 from app.core.lifecycle import ShuttingDownError
+from app.multimodal import AttachmentNotFoundError
 from app.observability.metrics import Metrics
 from app.observability.tracing import Span
 from app.orchestration import Orchestrator, Run, RunStatus
@@ -75,6 +84,13 @@ class RunRequest(BaseModel):
         description="Conversation of the X-Tenant-ID tenant this run continues "
         "(needs MEMORY_ENABLED). Its recent messages are given to the agents, and the "
         "objective and result are added to it when the run completes.",
+    )
+    attachments: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Ids of image attachments of the tenant, given to the agents with the "
+        "objective and labelled A1, A2... in this order (needs IMAGE_INPUT_ENABLED, at most "
+        "IMAGE_INPUT_MAX_PER_RUN, and the accepted image processing notice).",
     )
 
 
@@ -104,6 +120,7 @@ class RunTrace(BaseModel):
 )
 async def start_run(
     body: RunRequest,
+    request: Request,
     principal: CurrentPrincipal,
     tenant_id: OptionalTenantId,
     orchestrator: Orchestrator = Depends(get_orchestrator),  # noqa: B008
@@ -120,14 +137,28 @@ async def start_run(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, f"agent {body.agent!r} is not available for this tenant"
         )
+    attachments = (
+        resolve_attachments(
+            request,
+            body.attachments,
+            principal=principal,
+            tenant_id=tenant_id,
+            agent=body.agent,
+            orchestrator=orchestrator,
+            settings=settings,
+        )
+        if body.attachments
+        else None
+    )
     _check_capacity(orchestrator, settings, metrics, tenant_id)
     try:
-        return orchestrator.submit(
+        run = orchestrator.submit(
             body.objective,
             agent=body.agent,
             tenant_id=tenant_id,
             conversation_id=body.conversation_id,
             actor=principal.id,
+            attachments=attachments,
         )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
@@ -135,6 +166,8 @@ async def start_run(
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    record_use(request, run, principal=principal)
+    return run
 
 
 def _check_capacity(
@@ -243,6 +276,7 @@ async def cancel_run(
 )
 async def resume_run(
     run_id: str,
+    request: Request,
     principal: CurrentPrincipal,
     tenant_id: OptionalTenantId,
     orchestrator: Orchestrator = Depends(get_orchestrator),  # noqa: B008
@@ -254,11 +288,26 @@ async def resume_run(
         source.check_resumable()
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    if source.attachments:
+        try:
+            resolve_attachments(
+                request,
+                [item.id for item in source.attachments],
+                principal=principal,
+                tenant_id=tenant_id,
+                agent=None,
+                orchestrator=orchestrator,
+                settings=settings,
+            )
+        except AttachmentNotFoundError:
+            raise resume_conflict() from None
     _check_capacity(orchestrator, settings, metrics, tenant_id)
     try:
-        return orchestrator.resume(source, actor=principal.id)
+        run = orchestrator.resume(source, actor=principal.id)
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except (LookupError, ValueError) as exc:
         # e.g. the run's conversation was deleted since it ran.
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    record_use(request, run, principal=principal)
+    return run

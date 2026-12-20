@@ -3,7 +3,7 @@
 An attachment is an uploaded image, decoded and re-encoded by
 :mod:`.images` (the original bytes are never kept), stored for
 ``ATTACHMENTS_RETENTION_DAYS`` (7 by default) and then deleted. Phase 7.2a
-stores and serves attachments; sending them to a model is Phase 7.2b.
+stores and serves attachments; Phase 7.2b lets runs give them to models.
 
 Storage is split in two:
 
@@ -23,6 +23,13 @@ attachments disappear from reads at once and are deleted by the purge
 (:meth:`AttachmentService.purge`), which also removes files whose row is
 gone (an upload interrupted between the two writes, or a deletion whose
 file removal failed) once they are older than an hour.
+
+Phase 7.2b records which runs used an attachment (``attachment_uses``:
+attachment, tenant, run, conversation, when). Deleting a conversation
+deletes the attachments its runs used
+(:meth:`AttachmentService.delete_for_conversation`). A use row goes with its
+attachment (deleted, or expired and purged), so it is kept no longer than
+the image.
 """
 
 from __future__ import annotations
@@ -70,6 +77,16 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE INDEX IF NOT EXISTS ix_attachments_tenant ON attachments (tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_attachments_expiry ON attachments (expires_at);
+CREATE TABLE IF NOT EXISTS attachment_uses (
+    attachment_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    conversation_id TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (attachment_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS ix_attachment_uses_conversation
+    ON attachment_uses (tenant_id, conversation_id);
 """
 
 _ID = re.compile(r"^[0-9a-f]{32}$")
@@ -168,10 +185,50 @@ class AttachmentRegistry:
         return int(row["n"]) if row else 0
 
     def delete(self, tenant_id: str, attachment_id: str) -> bool:
-        deleted = self._db.execute(
-            "DELETE FROM attachments WHERE tenant_id = ? AND id = ?", (tenant_id, attachment_id)
-        )
+        """Delete the row and the runs' uses of it."""
+        with self._db.transaction():
+            self._db.execute(
+                "DELETE FROM attachment_uses WHERE tenant_id = ? AND attachment_id = ?",
+                (tenant_id, attachment_id),
+            )
+            deleted = self._db.execute(
+                "DELETE FROM attachments WHERE tenant_id = ? AND id = ?",
+                (tenant_id, attachment_id),
+            )
         return deleted > 0
+
+    def record_uses(
+        self,
+        tenant_id: str,
+        attachment_ids: builtins.list[str],
+        *,
+        run_id: str,
+        conversation_id: str | None,
+        now: datetime,
+    ) -> None:
+        with self._db.transaction():
+            for attachment_id in attachment_ids:
+                self._db.execute(
+                    "INSERT OR IGNORE INTO attachment_uses "
+                    "(attachment_id, tenant_id, run_id, conversation_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (attachment_id, tenant_id, run_id, conversation_id, now.isoformat()),
+                )
+
+    def used_in_conversation(self, tenant_id: str, conversation_id: str) -> builtins.list[str]:
+        rows = self._db.query(
+            "SELECT DISTINCT attachment_id FROM attachment_uses "
+            "WHERE tenant_id = ? AND conversation_id = ? ORDER BY attachment_id",
+            (tenant_id, conversation_id),
+        )
+        return [row["attachment_id"] for row in rows]
+
+    def forget_conversation(self, tenant_id: str, conversation_id: str) -> int:
+        """Remove the uses recorded for a conversation."""
+        return self._db.execute(
+            "DELETE FROM attachment_uses WHERE tenant_id = ? AND conversation_id = ?",
+            (tenant_id, conversation_id),
+        )
 
     def exists(self, tenant_id: str, attachment_id: str) -> bool:
         """Whether a row exists, expired or not."""
@@ -408,6 +465,44 @@ class AttachmentService:
                 _errno_name(exc),
             )
         return record
+
+    def record_use(
+        self,
+        tenant_id: str,
+        attachment_ids: builtins.list[str],
+        *,
+        run_id: str,
+        conversation_id: str | None,
+    ) -> None:
+        """Record that a run (of a conversation, if any) was given these attachments."""
+        self.registry.record_uses(
+            tenant_id,
+            attachment_ids,
+            run_id=run_id,
+            conversation_id=conversation_id,
+            now=self.now(),
+        )
+
+    async def delete_for_conversation(
+        self, tenant_id: str, conversation_id: str
+    ) -> builtins.list[str]:
+        """Delete the attachments the runs of a (deleted) conversation used,
+        rows then files, like :meth:`delete`. Returns the ids deleted now
+        (those already deleted or expired are not counted)."""
+        deleted: builtins.list[str] = []
+        for attachment_id in self.registry.used_in_conversation(tenant_id, conversation_id):
+            if not self.registry.delete(tenant_id, attachment_id):
+                continue  # already deleted
+            deleted.append(attachment_id)
+            try:
+                await asyncio.to_thread(self.files.delete, tenant_id, attachment_id)
+            except OSError as exc:
+                logger.error(
+                    "attachment file removal failed, the purge will retry error=%s",
+                    _errno_name(exc),
+                )
+        self.registry.forget_conversation(tenant_id, conversation_id)
+        return deleted
 
     def purge(self) -> int:
         """Delete expired attachments and stray files. Returns how many

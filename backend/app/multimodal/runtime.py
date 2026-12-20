@@ -127,6 +127,9 @@ class MultimodalRuntime:
         self.audio_notice = audio_notice(settings)
         #: Image attachments (Phase 7.2a), when ATTACHMENTS_ENABLED is on.
         self.attachments = attachments
+        #: The image processing notice (Phase 7.2b), set when IMAGE_INPUT_ENABLED
+        #: is on and an agent can see images (see :func:`.vision.image_notice`).
+        self.image_notice: ProcessingNotice | None = None
         #: How often expired attachments are purged (see :meth:`start`).
         self.purge_interval_seconds = 3600.0
         self._purger: asyncio.Task[None] | None = None

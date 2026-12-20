@@ -13,7 +13,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from app.core.llm import ChatRequest, ChatResponse, ModelRef, Usage
+from app.core.llm import ChatRequest, ChatResponse, ImageInput, ModelRef, Usage
 from app.knowledge.citations import Citation
 from app.tools.base import ToolCallRecord
 
@@ -71,6 +71,10 @@ class AgentTask(BaseModel):
     #: Filled by the agent as it calls tools, so every call is recorded with
     #: the task even when the task fails or times out after a call ran.
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    #: Images the run was given (Phase 7.2b), in the order of their labels
+    #: (A1, A2...), which the objective lists. Only agents whose
+    #: :meth:`Agent.sees_images` is true are given tasks with images.
+    images: list[ImageInput] = Field(default_factory=list)
 
 
 class AgentResult(BaseModel):
@@ -109,3 +113,12 @@ class Agent(ABC):
     @abstractmethod
     async def run(self, task: AgentTask) -> AgentResult:
         """Execute ``task`` and return its result."""
+
+    def image_models(self) -> list[str]:
+        """The models (``<provider>/<model>``) this agent would send a task's
+        images to, in order (Phase 7.2b). Empty, the default: the agent
+        cannot see images and gets no task of a run with images."""
+        return []
+
+    def sees_images(self) -> bool:
+        return bool(self.image_models())

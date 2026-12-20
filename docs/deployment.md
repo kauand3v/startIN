@@ -137,6 +137,24 @@ hourly. See [multimodal.md](multimodal.md#image-attachments-phase-72a).
 - Plan disk space for up to `ATTACHMENTS_MAX_PER_TENANT` images per tenant
   (a stored image is usually a few hundred KB).
 
+## Images for models (optional, Phase 7.2b)
+
+With `IMAGE_INPUT_ENABLED=true` as well, runs may be given attachments,
+which are sent to the models of the agents' chains that can see images. See
+[multimodal.md](multimodal.md#images-for-models-phase-72b).
+
+- At least one agent's chain needs a model that sees images (built-in:
+  OpenAI `gpt-4o`/`gpt-4.1`/`gpt-5` families, Claude, Gemini; Ollama models
+  through `VISION_MODELS`). Otherwise the backend logs a warning at startup
+  and refuses runs with images (`422 model_lacks_vision`).
+- Callers accept the image processing notice first
+  (`POST /api/v1/vision/consent`). Adding a model with vision to a chain,
+  or changing `IMAGE_NOTICE_EXTRA`, makes a new notice version that callers
+  must accept again.
+- Requests carrying images are larger (base64): check the providers'
+  request size limits against `IMAGE_INPUT_MAX_PER_RUN` and
+  `IMAGE_MAX_SIDE`.
+
 
 ```bash
 docker compose -f docker-compose.prod.yml exec backend \

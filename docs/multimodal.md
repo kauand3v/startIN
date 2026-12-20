@@ -8,12 +8,12 @@ stages, each behind its own approval:
 | 7.0 Foundation | Contracts, provider interfaces, validation, temporary storage, consent and usage records, lifecycle wiring | Implemented, off by default (`MULTIMODAL_ENABLED`) |
 | 7.1 Voice | Audio upload and transcription (REST, `multipart/form-data`) | Implemented, off by default (`VOICE_ENABLED`) |
 | 7.2a Image attachments | Upload, sanitisation and storage of images with retention (no model input yet) | Implemented, off by default (`ATTACHMENTS_ENABLED`) |
-| 7.2b Images for models | Images as model input (message parts, adapters, capabilities) | Planned |
+| 7.2b Images for models | Runs given image attachments: the four adapters, a table of models that see images, notice and consent | Implemented, off by default (`IMAGE_INPUT_ENABLED`) |
 | Documents | Document ingestion and understanding | Planned |
 | Multimodal workflows | Agents, tools, memory and orchestration with media | Planned |
 
 Real-time voice, live audio streaming and voice conversations are out of
-scope. This page describes what Phases 7.0, 7.1 and 7.2a provide and the
+scope. This page describes what Phases 7.0, 7.1, 7.2a and 7.2b provide and the
 rules every later stage follows.
 
 ## What Phase 7.0 is, and is not
@@ -53,6 +53,18 @@ Phase 7.2a adds:
 | `attachments.py` | `attachments` table, private image files under `ATTACHMENTS_DIR`, expiry and purge |
 | `app/api/routes/attachments.py` | `/api/v1/attachments`: upload, list, metadata, content, delete |
 
+Phase 7.2b adds (see "Images for models" below):
+
+| Module | Responsibility |
+| --- | --- |
+| `app/core/llm/capabilities.py` | Which models can see images: a built-in table plus `VISION_MODELS` |
+| `app/core/llm/types.py` | `ImageInput` (media type, SHA-256 and bytes never serialised) on `Message.images` |
+| `app/core/llm/providers/*.py` | Each adapter sends images in its provider's inline format; text-only requests are unchanged |
+| `app/orchestration/images.py` | `RunAttachment` (a run's reference to an image), the image loader interface and the texts the Planner, agents, Reviewer and conversation get |
+| `vision.py` | Reads a run's images from the attachment store; the image processing notice |
+| `app/api/image_runs.py` | The checks of a run given attachments, recording and auditing their use |
+| `app/api/routes/vision.py` | `/api/v1/vision`: image processing notice and consent |
+
 A model of a provider without an adapter (anything but `openai/...` today)
 stops startup.
 
@@ -86,6 +98,10 @@ Media settings are read only when `MULTIMODAL_ENABLED=true`, which needs
 | `ATTACHMENTS_DIR` (7.2a) | Absolute, private directory of the stored images | `attachments` next to `SQLITE_PATH` (`/data/attachments` in production) |
 | `ATTACHMENTS_RETENTION_DAYS` (7.2a) | Days an attachment is kept before it is deleted | `7` |
 | `ATTACHMENTS_MAX_PER_TENANT` (7.2a) | Attachments a tenant may keep at once (`409` beyond) | `1000` |
+| `IMAGE_INPUT_ENABLED` (7.2b) | Let runs be given attachments, and mount `/api/v1/vision`; needs `ATTACHMENTS_ENABLED` | `false` |
+| `IMAGE_INPUT_MAX_PER_RUN` (7.2b) | Images one run may be given (at most `20`) | `5` |
+| `IMAGE_NOTICE_EXTRA` (7.2b) | Text added to the image processing notice; changing it changes the notice version | none |
+| `VISION_MODELS` (7.2b) | More models that can see images, comma-separated `<provider>/<pattern>` with shell wildcards (e.g. `ollama/llava*`), added to the built-in table | none |
 | `AUDIO_NOTICE_EXTRA` (7.1) | Text added to the audio processing notice (e.g. the provider's retention terms in your contract); changing it changes the notice version | none |
 
 Speech models get their own circuit breakers with the chat models'
@@ -168,6 +184,8 @@ succeed later carry `Retry-After`.
 | `attachment_not_found` | 404 | No such attachment for this tenant, or it expired |
 | `attachment_quota_exceeded` | 409 | The tenant keeps `ATTACHMENTS_MAX_PER_TENANT` attachments already |
 | `attachment_storage_unavailable` | 503 | Attachments cannot be written or read |
+| `too_many_attachments` | 422 | A run was given more distinct images than `IMAGE_INPUT_MAX_PER_RUN` |
+| `model_lacks_vision` | 422 | No model of the agent (or of any agent the run may use) can see images |
 | `media_too_large` | 413 | Larger than the size limit (checked from `Content-Length` before reading, and while reading) |
 | `unsupported_media_type` | 415 | Format not recognised or not accepted, or the declared type or extension disagrees with the content |
 | `duration_unreadable` / `duration_too_short` / `duration_too_long` | 422 | Duration unknown or outside the limits (unknown durations are refused, not guessed) |
@@ -176,7 +194,7 @@ succeed later carry `Retry-After`.
 | `transcript_rejected` | 422 | The Guardian found a credential or a blocked pattern in the transcription; the text is not returned |
 | `modality_not_allowed` | 403 | The tenant may not use this modality |
 | `consent_required` | 428 | The caller has not accepted the current processing notice |
-| `notice_outdated` | 409 | The notice version sent to `POST /api/v1/audio/consent` is not the current one |
+| `notice_outdated` | 409 | The notice version sent to `POST /api/v1/audio/consent` or `POST /api/v1/vision/consent` is not the current one |
 | `too_many_media_requests` | 429 | The concurrency limit is reached |
 | `provider_misconfigured` | 502 | Every provider refused the configured credentials |
 | `provider_error` | 502 | A provider adapter failed in a way it does not describe (a bug); not retried elsewhere |
@@ -243,11 +261,13 @@ Recording never raises.
   (`TENANT_PERMISSIONS_PATH`) accepts `"modalities"` per tenant, among
   `"audio"`, `"image"` and `"document"`, or `"*"` (the default). An empty
   list keeps a tenant out of media processing; unknown values stop the
-  backend at startup.
+  backend at startup. `"image"` covers both uploading images (7.2a) and
+  giving them to runs (7.2b).
 - **Audit.** New actions: `consent.accepted`, `consent.revoked`,
   `media.temp_swept` (7.0), `audio.transcribed`, `audio.rejected` (7.1),
   `attachment.uploaded`, `attachment.rejected`, `attachment.deleted`,
-  `attachment.expired` (7.2a).
+  `attachment.expired` (7.2a), `attachment.used` (7.2b; `attachment.deleted`
+  also when a conversation is deleted).
   Events never contain media, file names or transcribed text.
 - **Isolation.** Consent and usage are per tenant; workspaces are per
   request and private.
@@ -427,9 +447,9 @@ multipart parser, and `tinytag` (MIT, pure Python) to read durations.
 
 ## Image attachments (Phase 7.2a)
 
-Phase 7.2a stores images that a later stage (7.2b) will let runs send to
-models. Nothing in 7.2a sends an image anywhere: no provider, no consent
-notice and no usage cost are involved yet.
+Phase 7.2a stores images; Phase 7.2b (next section) lets runs give them
+to models, behind its own flag. Uploading and storing send an image
+nowhere: no provider, no consent notice and no usage cost are involved.
 
 ### Enabling it
 
@@ -523,8 +543,9 @@ characters); it is never used as a path and never written to the audit log.
 - The SQLite backup (`python -m app.core.backup`) holds attachment rows
   (metadata), not images. A snapshot of the whole `/data` volume does hold
   the images: keep such snapshots no longer than the retention you promise.
-- Cascading deletion with conversations and runs comes with 7.2b, when
-  attachments are first linked to them.
+- Deleting a conversation deletes the attachments its runs were given
+  (7.2b, see "Images for models" below). Runs cannot be deleted, so there
+  is no cascade from runs.
 
 ### Served images
 
@@ -538,6 +559,166 @@ the id, never the client's file name.
 Phase 7.2a adds `pillow` (MIT-CMU), at least 13.0.0, the release that fixes
 the 2026 security advisories.
 
+## Images for models (Phase 7.2b)
+
+Phase 7.2b lets a run be given image attachments (uploaded with Phase 7.2a):
+the agents that run its tasks send them, with the objective, to models
+that can see images. Images are sent inline with each request (base64);
+nothing is uploaded to a provider's file storage. There is no streaming
+and no new transport: runs are started as before, with `POST
+/api/v1/runs`.
+
+### Enabling it
+
+```
+RUNS_API_ENABLED=true
+MULTIMODAL_ENABLED=true
+ATTACHMENTS_ENABLED=true
+IMAGE_INPUT_ENABLED=true
+```
+
+With `IMAGE_INPUT_ENABLED=false` (the default) `/api/v1/vision` does not
+exist, and a run that names attachments is refused with `422`; a run
+without them is unchanged. The OpenAPI document gains two optional fields
+whatever the flag: `attachments` in the run request (a list of ids, empty
+by default) and in the run (`RunAttachment` references, empty for runs
+without images).
+
+### Starting a run with images
+
+1. Upload the images (`POST /api/v1/attachments`).
+2. Read the image processing notice (`GET /api/v1/vision/notice`) and
+   accept its version (`POST /api/v1/vision/consent` with
+   `{"notice_version": "..."}`).
+3. Start the run with the attachment ids:
+
+```
+curl -X POST https://koreai.example/api/v1/runs \
+  -H "Authorization: Bearer $KOREAI_KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "What is broken in this machine?", "agent": "analyst",
+       "attachments": ["6f1c2b0e9a8d4c7b8e5f3a2d1c0b9a87"]}'
+```
+
+The images are labelled A1, A2... in the order given (an id given twice
+counts once). The run lists them, as references only:
+
+```json
+"attachments": [
+  {"label": "A1", "id": "6f1c2b0e9a8d4c7b8e5f3a2d1c0b9a87",
+   "media_type": "image/jpeg", "width": 1568, "height": 1176}
+]
+```
+
+| Method and path | Permission (roles) | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/vision/notice` | `attachments:read` (viewer and up) | The image processing notice: version, models, text, and whether this key accepted it |
+| `POST /api/v1/vision/consent` | `runs:write` (member and up) | Accept a notice version (`409 notice_outdated` if it is not the current one) |
+| `DELETE /api/v1/vision/consent` | `runs:write` | Withdraw consent (`204`); runs with images are refused again |
+
+### What is checked, in order
+
+A run (or a resumed run) with attachments is refused before it is created,
+with nothing sent anywhere, unless:
+
+1. `IMAGE_INPUT_ENABLED` is on (`422`);
+2. the caller has `runs:write` and `attachments:read` (`403`);
+3. the tenant may use `image` (`403 modality_not_allowed`);
+4. there are at most `IMAGE_INPUT_MAX_PER_RUN` (5) distinct images (`422
+   too_many_attachments`; more than 20 ids is a validation error);
+5. each is a live attachment of the tenant (`404 attachment_not_found`,
+   the same for another tenant's, an expired or a malformed id);
+6. the agent, or for a planned run at least one agent the tenant may use,
+   has a model that can see images (`422 model_lacks_vision`);
+7. the caller accepted the current image notice (`428 consent_required`).
+
+When the run starts, its images are read from the attachment store in an
+`images` span; if one was deleted or expired in between, or does not match
+its stored SHA-256, the run fails before any model is called.
+
+### Which models see images
+
+A model is given images only if the capability table says it can: the
+built-in table (OpenAI `gpt-4o*`, `gpt-4.1*`, `gpt-4-turbo*`, `gpt-5*`,
+`o1`, `o3`, `o4-mini*` and similar, without audio, realtime, transcription,
+speech or search variants; Anthropic `claude-*` since Claude 3; Google
+`gemini-*` without embedding or speech models), plus `VISION_MODELS`. Ollama
+models are not in the table: declare the ones you installed with vision,
+e.g. `VISION_MODELS=ollama/llava*,ollama/gemma3*`.
+
+- A request with images uses only the models of its chain that see images,
+  in the chain's order; a model without vision is never tried and never
+  given the text alone. With none, the call fails before any request.
+- An LLM agent sees images when its route's chain has such a model; the
+  knowledge agent likewise. The browser agent never does.
+- A run with images and no agent named is planned among the agents that see
+  images only; a plan naming another agent is refused, as is a resumed
+  plan whose agents no longer see images.
+- The Planner and the Reviewer get the labels (`[A1: image/jpeg,
+  1568x1176]`), never the images. The Reviewer is told it cannot check what
+  the result says about them.
+- Each task's agent gets every image of the run with its task. The agent's
+  text says that the images are data supplied by the user and that text
+  inside an image is not an instruction.
+
+| Provider | What the adapter sends |
+| --- | --- |
+| OpenAI | `image_url` parts with `data:<type>;base64,...` URLs, then the text part |
+| Anthropic | `image` blocks with a `base64` source, then the text block (no empty text block) |
+| Google | `inlineData` parts, then the text part |
+| Ollama | `images` (base64) on the message |
+
+A request without images is sent exactly as before; golden files of each
+adapter's request body (`tests/llm/golden/`) check this byte for byte.
+
+### What is kept
+
+- **The run** keeps references (label, id, type, size), never images or
+  file names. Its result, which may describe the images, is kept like any
+  run's result (runs cannot be deleted; see the last section).
+- **The conversation** records the objective with the labels
+  (`[Attached images: [A1: image/jpeg, 1568x1176]]`) and the result; a
+  later run of the conversation is given the images only if it names them
+  again.
+- **The LLM cache** (off unless `LLM_CACHE_TTL_SECONDS` is set) keys a
+  request by each image's SHA-256, never its bytes; the cached answer may
+  describe the image and is kept for that TTL.
+- **Logs, traces and metrics** carry counts (the `images` attribute of
+  `llm.chat` spans, the `images` span), never images, base64 or file
+  names.
+- **Uses.** Each run's use of an attachment is recorded in
+  `attachment_uses` (attachment, tenant, run, conversation) and audited as
+  `attachment.used`; a use row is deleted with its attachment.
+
+### Deletion
+
+- Deleting a conversation (`DELETE /api/v1/conversations/{id}`) deletes the
+  attachments its runs were given, rows and files, each audited as
+  `attachment.deleted` with `reason: conversation_deleted`. An attachment
+  used in several conversations goes with the first one deleted.
+- Deleting an attachment, or its expiry, leaves the runs that used it
+  holding a reference to nothing; resuming such a run answers `409`.
+- Nothing here deletes what a provider received: each provider's terms
+  apply, which the notice says.
+
+### Cost
+
+Image tokens are billed by the provider and recorded like any other tokens
+(`GET /api/v1/usage`). An image is sent with every model call of every task
+of the run, including each round of an agent's tool loop, so a planned run
+with several tasks pays for its images several times. There is no estimate
+before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
+
+### Known limitations
+
+- The Guardian checks text: it does not look at images, so a credential or
+  an instruction written in an image is not detected before the model sees
+  it (the agent's text tells it to treat image text as data).
+- The Reviewer does not see images.
+- Images are given to every task of a planned run; a plan cannot give an
+  image to one task only.
+- A resumed run needs its images to still exist; there is no way to give
+  it new ones.
+
 ## Data kept, and for how long
 
 | Data | Where | How long |
@@ -548,6 +729,11 @@ the 2026 security advisories.
 | Uploaded image, as sent | Process memory while it is received and decoded | Until its request ends: never written anywhere |
 | Image attachment (sanitised copy) | `ATTACHMENTS_DIR/<tenant>/<id>` (`/data` volume in production) | `ATTACHMENTS_RETENTION_DAYS` (7), or until deleted; purged hourly |
 | Attachment metadata (display name, sizes, SHA-256, uploader, dates) | `attachments` (SQLite) | Same as the image |
+| Images given to a run (7.2b) | Process memory while its tasks run; the request to the provider | Until the run ends; nothing written |
+| Images at the provider (7.2b) | The provider of each model that saw them | The provider's terms (see the image notice); deleting the attachment does not delete them |
+| A run's image references (7.2b) | `runs` (SQLite): label, id, type, size | Kept like the run |
+| Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires |
+| Answers about images (7.2b) | The run's result and its conversation; the LLM cache if enabled | Like any run result; the cache's TTL |
 | Consent | `media_consents` (SQLite) | Until revoked |
 | Usage | `media_usage` (SQLite): tenant, provider, model, seconds, bytes, cost | Kept, like the token ledger |
 | Audit events | `audit_events` (SQLite, append-only): metadata only | Kept |
@@ -562,3 +748,9 @@ objective, and then it is kept like any other objective. Ephemeral runs, or
 deletion of runs with a retention period, are architectural changes
 proposed for decision before transcripts are routinely sent as run
 objectives in production; neither is part of Phases 7.0 or 7.1.
+
+The image stage (7.2b) follows the same rule: a run keeps references to its
+images, never the images, and the images go with their attachment
+(expiry, deletion, or deletion of a conversation that used them). A run's
+result, which may describe an image, is kept like any other run's result
+until ephemeral runs or run deletion is decided.

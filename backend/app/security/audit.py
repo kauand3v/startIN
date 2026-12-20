@@ -49,9 +49,14 @@ Recorded actions:
                            target: the attachment; details: formats, sizes
                            and dimensions, never the image or its name)
 ``attachment.rejected``    an image upload was refused (details: the code)
-``attachment.deleted``     an attachment was deleted by a caller
+``attachment.deleted``     an attachment was deleted by a caller, or with
+                           the conversation it was used in (Phase 7.2b;
+                           details: reason and conversation)
 ``attachment.expired``     expired attachments and stray files were purged
                            (actor ``system``; details: how many)
+``attachment.used``        a run was given attachments (Phase 7.2b; target:
+                           the run; details: the attachment ids, how many,
+                           the run it resumes)
 =========================  ==================================================
 
 Recording never raises: if the database write fails, the event is still in
