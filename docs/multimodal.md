@@ -703,7 +703,11 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
   if that fails, the conversation is kept and the request answers `503
   attachment_storage_unavailable`, so deleting it again deletes both. An
   attachment used in several conversations goes with the first one
-  deleted.
+  deleted. While `ATTACHMENTS_ENABLED` is off the attachment store is not
+  built, so deleting a conversation then leaves its attachments in place
+  (they cannot be read while it is off, and are deleted at expiry once it
+  is on again, like every attachment while the flag is off): delete
+  attachments that must go before turning the flag off.
 - Deleting an attachment, or its expiry, leaves the runs that used it
   holding a reference to nothing; resuming such a run answers `409`.
 - Nothing here deletes what a provider received: each provider's terms
