@@ -281,6 +281,9 @@ class ModelRouter:
         # Tokens of empty answers: billed, so added to the usage the caller sees.
         wasted = Usage()
         for ref in chain:
+            # Before the breaker's ticket, which must be reported once taken
+            # (a half-open breaker would otherwise stay probing).
+            _check_image_gate(request)
             ticket = self.breakers.acquire(ref) if self.breakers is not None else None
             if self.breakers is not None and ticket is None:
                 wait = self.breakers.retry_in(ref)
@@ -297,7 +300,6 @@ class ModelRouter:
                 self._skipped(ref)
                 logger.info("llm model skipped model=%s reason=circuit_open", ref)
                 continue
-            _check_image_gate(request)
             attempt += 1
             provider = self.registry.get(ref.provider)
             with span(

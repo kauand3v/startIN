@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from app.core.cache import Cache, MemoryCache
 from app.core.llm import (
+    AllModelsFailedError,
     AnthropicProvider,
     ChatRequest,
     ChatResponse,
@@ -381,3 +382,33 @@ def test_the_image_gate_is_asked_before_every_attempt_with_images():
         text = asyncio.run(r.chat(ChatRequest(messages=[Message(role="user", content="hi")])))
         assert text.content == "gpt-4o saw 0"  # text requests are not gated
     assert asyncio.run(r.chat(with_images(png()))).content == "gpt-4o saw 1"  # no gate set
+
+
+def test_a_withheld_image_never_takes_a_half_open_probe():
+    from app.core.llm.circuit import CircuitBreakers, CircuitState
+
+    clock = {"now": 0.0}
+    breakers = CircuitBreakers(1, 10, clock=lambda: clock["now"])
+
+    class Flaky(Recording):
+        fail = True
+
+        async def chat(self, request, model):
+            self.calls.append((model, request))
+            if self.fail:
+                raise ProviderUnavailableError(self.name, "down")
+            return await super().chat(request, model)
+
+    provider = Flaky("openai")
+    r = ModelRouter(ProviderRegistry([provider]), "openai/gpt-4o", breakers=breakers)
+    ref = ModelRef.parse("openai/gpt-4o")
+    with pytest.raises(AllModelsFailedError):
+        asyncio.run(r.chat(with_images(png())))
+    assert breakers.state(ref) is CircuitState.OPEN
+    clock["now"] = 11.0  # cooled down: the next call would be the probe
+    with image_gate(lambda: False), pytest.raises(ImagesWithheldError):
+        asyncio.run(r.chat(with_images(png())))
+    provider.fail = False
+    # The probe was not taken by the refused call: the next one goes out.
+    assert asyncio.run(r.chat(with_images(png()))).content == "gpt-4o saw 1"
+    assert breakers.state(ref) is CircuitState.CLOSED
