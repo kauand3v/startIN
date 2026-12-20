@@ -74,7 +74,11 @@ class VisionWorld(AttachmentWorld):
             memory=self.conversations,
             audit=self.audit,
             metrics=self.metrics,
-            images=AttachmentImages(self.runtime.attachments),
+            images=AttachmentImages(
+                self.runtime.attachments,
+                consents=self.runtime.consents,
+                notice=lambda: self.runtime.image_notice,
+            ),
         )
         self.runtime.image_notice = image_notice(
             self.orchestrator.image_destinations(), self.runtime.settings
@@ -367,6 +371,44 @@ def test_deleting_a_conversation_deletes_its_images(world):
     assert run.status_code == 200 and run.json()["attachments"][0]["id"] == a
 
 
+def test_a_conversation_whose_images_cannot_be_deleted_is_kept(world):
+    registry = world.runtime.attachments.registry
+    real_delete = registry.delete
+    calls = []
+
+    def second_fails(tenant_id, attachment_id):
+        calls.append(attachment_id)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real_delete(tenant_id, attachment_id)
+
+    with world.client() as c:
+        conversation = c.post("/api/v1/conversations", headers=bearer(world.alice)).json()["id"]
+        path = f"/api/v1/conversations/{conversation}"
+        a = uploaded(c, world.alice)
+        b = uploaded(c, world.alice, png(), filename="b.png", ctype="image/png")
+        consent(c, world.alice)
+        run = start(c, world.alice, [a, b], conversation_id=conversation)
+        wait(c, run.json()["id"], bearer(world.alice))
+        registry.delete = second_fails
+        failed = c.delete(path, headers=bearer(world.alice))
+        kept = c.get(path, headers=bearer(world.alice))
+        registry.delete = real_delete
+        retried = c.delete(path, headers=bearer(world.alice))
+        gone = c.get(path, headers=bearer(world.alice))
+        after = [c.get(f"{URL}/{i}", headers=bearer(world.alice)).status_code for i in (a, b)]
+
+    assert failed.status_code == 503
+    assert failed.json()["code"] == "attachment_storage_unavailable"
+    assert kept.status_code == 200  # nothing lost: deleting it again deletes both
+    assert retried.status_code == 204 and gone.status_code == 404
+    assert after == [404, 404]
+    # The one deleted before the failure was audited then, the other on retry.
+    deleted = [e.target_id for e in world.events("attachment.deleted")]
+    assert sorted(deleted) == sorted([a, b]) and len(deleted) == 2
+    assert [e.target_id for e in world.events("conversation.deleted")] == [conversation]
+
+
 def test_a_resumed_run_sees_its_images_again(world):
     with world.client() as c:
         photo = uploaded(c, world.alice)
@@ -456,6 +498,7 @@ def clean_env(monkeypatch, tmp_path):
         "MODEL_ROUTES",
         "VISION_MODELS",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "CACHE_BACKEND",
         "SLACK_BOT_TOKEN",
     ):
@@ -479,11 +522,20 @@ def default_flags(tmp_path, **flags):
 def test_default_services_wire_image_input(tmp_path, clean_env):
     clean_env.setenv("DEFAULT_MODEL", "openai/gpt-4o")
     clean_env.setenv("OPENAI_API_KEY", "sk-test")
+    clean_env.setenv("OPENAI_BASE_URL", "https://gateway.example/openai/v1")
     services = default_services(default_flags(tmp_path, image_input_enabled=True))
     try:
-        assert isinstance(services.orchestrator.images, AttachmentImages)
+        images = services.orchestrator.images
+        assert isinstance(images, AttachmentImages)
         notice = services.multimodal.image_notice
         assert notice is not None and notice.providers == ("openai/gpt-4o",)
+        assert "reached at gateway.example (openai)" in notice.text
+        # The loader checks consent against the runtime's current notice.
+        assert not images.may_send("acme", "shared-key")
+        services.multimodal.consents.accept(
+            tenant_id="acme", principal_id="shared-key", notice=notice
+        )
+        assert images.may_send("acme", "shared-key")
     finally:
         asyncio.run(services.close())
 

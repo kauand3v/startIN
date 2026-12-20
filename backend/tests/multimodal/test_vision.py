@@ -13,10 +13,13 @@ from app.multimodal import (
     AttachmentImages,
     AttachmentRegistry,
     AttachmentService,
+    ConsentRegistry,
+    InMemoryConsentStore,
     Modality,
     MultimodalSettings,
     image_notice,
 )
+from app.multimodal.vision import endpoint_host
 from app.orchestration import AttachmentUnavailableError, RunAttachment
 
 from .test_attachments import LIMITS, Clock, png
@@ -54,6 +57,15 @@ def upload(service, tenant="acme", color=(10, 20, 30)):
     return record
 
 
+NOTICE = image_notice(["openai/gpt-4o"], MultimodalSettings())
+
+
+def loader(service, notice=NOTICE) -> AttachmentImages:
+    return AttachmentImages(
+        service, consents=ConsentRegistry(InMemoryConsentStore()), notice=lambda: notice
+    )
+
+
 def ref(record, label="A1"):
     return RunAttachment(
         label=label,
@@ -67,11 +79,28 @@ def ref(record, label="A1"):
 # -- the loader -------------------------------------------------------------
 
 
+def test_images_may_be_sent_only_while_the_notice_is_accepted(service):
+    consents = ConsentRegistry(InMemoryConsentStore())
+    current = {"notice": NOTICE}
+    images = AttachmentImages(service, consents=consents, notice=lambda: current["notice"])
+    assert not images.may_send("acme", "key:1")
+    consents.accept(tenant_id="acme", principal_id="key:1", notice=NOTICE)
+    assert images.may_send("acme", "key:1")
+    assert not images.may_send("globex", "key:1") and not images.may_send("acme", "key:2")
+    assert not images.may_send("acme", None)
+    consents.revoke(tenant_id="acme", principal_id="key:1", modality=Modality.IMAGE)
+    assert not images.may_send("acme", "key:1")
+    consents.accept(tenant_id="acme", principal_id="key:1", notice=NOTICE)
+    current["notice"] = None  # no model sees images any more
+    assert not images.may_send("acme", "key:1")
+    current["notice"] = NOTICE
+    with mock.patch.object(consents, "has_accepted", side_effect=RuntimeError("db down")):
+        assert not images.may_send("acme", "key:1")  # cannot tell: not sent
+
+
 def test_the_loader_reads_the_stored_images_in_order(service):
     first, second = upload(service), upload(service, color=(200, 0, 0))
-    images = asyncio.run(
-        AttachmentImages(service).load("acme", [ref(second, "A1"), ref(first, "A2")])
-    )
+    images = asyncio.run(loader(service).load("acme", [ref(second, "A1"), ref(first, "A2")]))
     assert [i.sha256 for i in images] == [second.sha256, first.sha256]
     assert all(isinstance(i, ImageInput) and i.media_type == "image/png" for i in images)
     assert images[0].data == service.files.read("acme", second.id)
@@ -79,19 +108,19 @@ def test_the_loader_reads_the_stored_images_in_order(service):
 
 def test_the_loader_refuses_a_deleted_expired_or_foreign_attachment(service):
     record = upload(service)
-    loader = AttachmentImages(service)
+    images = loader(service)
     with pytest.raises(AttachmentUnavailableError, match="A1 was deleted or has expired"):
-        asyncio.run(loader.load("globex", [ref(record)]))
+        asyncio.run(images.load("globex", [ref(record)]))
     service._clock.now += timedelta(days=8)
     with pytest.raises(AttachmentUnavailableError, match="A1 was deleted or has expired"):
-        asyncio.run(loader.load("acme", [ref(record)]))
+        asyncio.run(images.load("acme", [ref(record)]))
 
 
 def test_the_loader_never_sends_a_file_that_is_not_the_stored_image(service, caplog):
     record = upload(service)
     service.files.write("acme", record.id, png(color=(1, 2, 3)))  # replaced behind its back
     with pytest.raises(AttachmentUnavailableError, match="A1 is damaged"):
-        asyncio.run(AttachmentImages(service).load("acme", [ref(record)]))
+        asyncio.run(loader(service).load("acme", [ref(record)]))
     assert "does not match its record" in caplog.text
 
 
@@ -101,7 +130,7 @@ def test_the_loader_reports_unavailable_storage(service):
         mock.patch.object(service.files, "read", side_effect=PermissionError(13, "denied")),
         pytest.raises(AttachmentUnavailableError, match="storage is unavailable"),
     ):
-        asyncio.run(AttachmentImages(service).load("acme", [ref(record)]))
+        asyncio.run(loader(service).load("acme", [ref(record)]))
 
 
 # -- the notice -------------------------------------------------------------
@@ -119,6 +148,24 @@ def test_the_notice_names_every_destination_and_the_retention():
     assert "does not delete anything a provider received" in notice.text
     one_day = image_notice(["openai/gpt-4o"], MultimodalSettings(attachments_retention_days=1))
     assert one_day is not None and "for 1 day," in one_day.text
+
+
+def test_the_notice_names_the_endpoints_and_changes_with_them():
+    settings = MultimodalSettings()
+    hosts = {"openai": "api.openai.com", "anthropic": "api.anthropic.com"}
+    notice = image_notice(["openai/gpt-4o", "openai/gpt-4.1"], settings, endpoints=hosts)
+    assert notice is not None
+    assert "They are reached at api.openai.com (openai)." in notice.text
+    assert "anthropic" not in notice.text  # only the providers it lists
+    proxied = image_notice(
+        ["openai/gpt-4o", "openai/gpt-4.1"],
+        settings,
+        endpoints=hosts | {"openai": endpoint_host("https://u:secret@gw.example:8443/v1")},
+    )
+    assert proxied is not None and proxied.version != notice.version
+    assert "gw.example:8443 (openai)" in proxied.text and "secret" not in proxied.text
+    assert endpoint_host("https://api.openai.com/v1") == "api.openai.com"
+    assert endpoint_host("http://ollama:11434") == "ollama:11434"
 
 
 def test_the_notice_version_changes_with_its_models_or_text():

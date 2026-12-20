@@ -106,6 +106,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         image_notice,
     )
     from app.multimodal.providers import build_speech_providers
+    from app.multimodal.vision import endpoint_host
     from app.observability.usage import SQLiteUsageStore
     from app.orchestration import OrchestrationSettings, build_orchestrator
     from app.security import SandboxSettings, SQLiteAuditStore
@@ -279,8 +280,22 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         if settings.image_input_enabled and multimodal.attachments is not None:
             # Runs may be given attachments: the orchestrator reads them, and
             # the notice names every model they may be sent to.
-            orchestrator.images = AttachmentImages(multimodal.attachments)
-            multimodal.image_notice = image_notice(orchestrator.image_destinations(), mm_settings)
+            runtime = multimodal
+            orchestrator.images = AttachmentImages(
+                multimodal.attachments,
+                consents=multimodal.consents,
+                notice=lambda: runtime.image_notice,
+            )
+            multimodal.image_notice = image_notice(
+                orchestrator.image_destinations(),
+                mm_settings,
+                endpoints={
+                    "openai": endpoint_host(llm_settings.openai_base_url),
+                    "anthropic": endpoint_host(llm_settings.anthropic_base_url),
+                    "google": endpoint_host(llm_settings.google_base_url),
+                    "ollama": endpoint_host(llm_settings.ollama_base_url),
+                },
+            )
             if multimodal.image_notice is None:
                 logger.warning(
                     "IMAGE_INPUT_ENABLED is on but no agent's models can see images: "

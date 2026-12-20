@@ -45,14 +45,20 @@ class RunAttachment(BaseModel):
 
 
 class ImageLoader(Protocol):
-    """Reads a run's images from its tenant's attachments, in order.
+    """Reads a run's images from its tenant's attachments, in order, and
+    says whether they may still be sent to models."""
 
-    Raises :class:`AttachmentUnavailableError` when one cannot be read
-    (deleted or expired since the run was submitted)."""
+    async def load(self, tenant_id: str, attachments: Sequence[RunAttachment]) -> list[ImageInput]:
+        """Raises :class:`AttachmentUnavailableError` when one cannot be read
+        (deleted or expired since the run was submitted)."""
+        ...
 
-    async def load(
-        self, tenant_id: str, attachments: Sequence[RunAttachment]
-    ) -> list[ImageInput]: ...
+    def may_send(self, tenant_id: str, principal_id: str | None) -> bool:
+        """Whether ``principal_id`` (who started or resumed the run) still
+        accepts the current image processing notice for ``tenant_id``.
+        Checked when the run starts and before each task's attempt, so a
+        withdrawn consent stops the run's images from being sent from then on."""
+        ...
 
 
 class AttachmentUnavailableError(LookupError):

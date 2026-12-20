@@ -150,6 +150,9 @@ from .state import InMemoryRunStore, Run, RunStatus, RunStore, TaskState, TaskSt
 
 logger = logging.getLogger(__name__)
 
+#: Why a run's images were not sent (Phase 7.2b): the notice was withdrawn.
+_NO_CONSENT = "the image processing notice is no longer accepted by who started the run"
+
 #: Called with the finished run by :meth:`Orchestrator.submit`.
 RunCallback = Callable[[Run], Awaitable[None]]
 
@@ -757,6 +760,11 @@ class Orchestrator:
             run.fail("images cannot be read: image input is not enabled")
             return None
         with span("images", count=len(run.attachments)) as images_span:
+            if not self._may_send_images(run):
+                images_span.fail("consent withdrawn")
+                run.fail(f"images not sent: {_NO_CONSENT}")
+                logger.warning("run failed run_id=%s stage=images", run.id)
+                return None
             try:
                 return await self.images.load(run.tenant_id, run.attachments)
             except AttachmentUnavailableError as exc:
@@ -768,6 +776,12 @@ class Orchestrator:
                 run.fail(f"images cannot be read: {type(exc).__name__}")
         logger.warning("run failed run_id=%s stage=images", run.id)
         return None
+
+    def _may_send_images(self, run: Run) -> bool:
+        """Whether who started the run still accepts the image notice."""
+        if self.images is None or run.tenant_id is None:
+            return False
+        return self.images.may_send(run.tenant_id, run.created_by)
 
     def _allowed_agents(self, run: Run) -> list[str]:
         """The agents the run may use: those of its tenant, and of them only
@@ -967,6 +981,10 @@ class Orchestrator:
         ):
             spent = Usage()  # tokens of the attempts that failed
             while True:
+                if images and not self._may_send_images(run):
+                    # Consent was withdrawn while the run was in progress.
+                    state.fail(f"images not sent: {_NO_CONSENT}", usage=spent)
+                    break
                 state.attempts += 1
                 error: AgentError | None = None
                 try:

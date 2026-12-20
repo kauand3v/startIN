@@ -38,12 +38,20 @@ BUILT_IN_VISION: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "o1-20*",
             "o3",
             "o3-20*",
-            "o3-pro*",
             "o4-mini*",
         ),
         # Audio, speech, realtime and search variants take no images in Chat
-        # Completions.
-        ("*-audio*", "*-realtime*", "*-transcribe*", "*-tts*", "*-search*"),
+        # Completions, and the pro and codex models are served by the
+        # Responses API only, which the OpenAI adapter does not call.
+        (
+            "*-audio*",
+            "*-realtime*",
+            "*-transcribe*",
+            "*-tts*",
+            "*-search*",
+            "*-pro*",
+            "*-codex*",
+        ),
     ),
     # Every Claude model since Claude 3 accepts images.
     "anthropic": (("claude-*",), ("claude-2*", "claude-instant*")),

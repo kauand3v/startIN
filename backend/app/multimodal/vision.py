@@ -10,13 +10,18 @@ and requires a new acceptance.
 
 :class:`AttachmentImages` reads a run's images from the attachment store
 when the run starts (:class:`app.orchestration.images.ImageLoader`); their
-bytes stay in memory for that run only.
+bytes stay in memory for that run only. It also tells the orchestrator, when
+the run starts and before each task, whether who started the run still
+accepts the current notice: withdrawing consent
+(``DELETE /api/v1/vision/consent``) stops a run in progress from sending its
+images to any further task (a model request already sent cannot be recalled).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -25,7 +30,7 @@ from app.orchestration.images import AttachmentUnavailableError, RunAttachment
 
 from .attachments import AttachmentNotFoundError, AttachmentService
 from .config import MultimodalSettings
-from .consent import ProcessingNotice
+from .consent import ConsentRegistry, ProcessingNotice
 from .errors import MediaUnavailableError
 from .formats import Modality
 
@@ -33,10 +38,33 @@ logger = logging.getLogger(__name__)
 
 
 class AttachmentImages:
-    """Reads a run's images from :class:`~.attachments.AttachmentService`."""
+    """Reads a run's images from :class:`~.attachments.AttachmentService`;
+    ``consents`` and ``notice`` (the current image notice, ``None`` when no
+    model sees images) say whether they may still be sent."""
 
-    def __init__(self, service: AttachmentService):
+    def __init__(
+        self,
+        service: AttachmentService,
+        *,
+        consents: ConsentRegistry,
+        notice: Callable[[], ProcessingNotice | None],
+    ):
         self.service = service
+        self.consents = consents
+        self.notice = notice
+
+    def may_send(self, tenant_id: str, principal_id: str | None) -> bool:
+        notice = self.notice()
+        if notice is None or principal_id is None:
+            return False
+        try:
+            return self.consents.has_accepted(
+                tenant_id=tenant_id, principal_id=principal_id, notice=notice
+            )
+        except Exception:
+            # Cannot tell: the images are not sent.
+            logger.exception("image consent could not be checked")
+            return False
 
     async def load(self, tenant_id: str, attachments: Sequence[RunAttachment]) -> list[ImageInput]:
         images: list[ImageInput] = []
@@ -67,17 +95,33 @@ def _days(value: float) -> str:
     return f"{value:g} day" if value == 1 else f"{value:g} days"
 
 
+def endpoint_host(url: str) -> str:
+    """The host (and port, if any) of a provider's base URL, never its
+    credentials or path: what the image notice names."""
+    parts = urlsplit(url)
+    host = parts.hostname or url
+    return f"{host}:{parts.port}" if parts.port else host
+
+
 def image_notice(
-    destinations: Sequence[str], settings: MultimodalSettings
+    destinations: Sequence[str],
+    settings: MultimodalSettings,
+    endpoints: Mapping[str, str] | None = None,
 ) -> ProcessingNotice | None:
     """The processing notice for images sent to models; ``None`` when no
-    agent can see images (then no run can be given any)."""
+    agent can see images (then no run can be given any). ``endpoints`` maps
+    a provider to the host its requests go to (see :func:`endpoint_host`):
+    the notice names those of the providers it lists, so pointing a provider
+    at another endpoint changes the notice's version."""
     if not destinations:
         return None
     models = ", ".join(destinations)
+    providers = list(dict.fromkeys(ref.partition("/")[0] for ref in destinations))
+    hosts = [f"{endpoints[p]} ({p})" for p in providers if endpoints and p in endpoints]
+    reached = f" They are reached at {', '.join(hosts)}." if hosts else ""
     text = (
         "Images you attach to a run are sent, with the run's prompts, to the AI model "
-        f"providers that run its tasks, among these models: {models}. Text that "
+        f"providers that run its tasks, among these models: {models}.{reached} Text that "
         "appears in an image is read by those models. This server keeps a sanitised copy "
         f"of each image (metadata removed, at most {settings.image_max_side} pixels on its "
         f"longest side) for {_days(settings.attachments_retention_days)}, or until you "

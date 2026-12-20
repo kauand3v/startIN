@@ -8,7 +8,9 @@ completed run adds its objective and result. Creating and deleting a
 conversation are audited.
 
 Deleting a conversation also deletes the image attachments its runs were
-given (Phase 7.2b), each audited as ``attachment.deleted``.
+given (Phase 7.2b), each audited as ``attachment.deleted``. They are deleted
+first: if that fails, the conversation is kept and the request answers
+``503 attachment_storage_unavailable``, so deleting it again deletes both.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from app.api.deps import (
     require,
 )
 from app.memory import Conversation, ConversationMessage, ConversationStore
+from app.multimodal import MediaUnavailableError
 from app.security import AuditLog, Permission
 
 logger = logging.getLogger(__name__)
@@ -108,6 +111,9 @@ async def delete_conversation(
     store: ConversationStore = Depends(get_conversations),  # noqa: B008
     audit: AuditLog = Depends(get_audit),  # noqa: B008
 ) -> Response:
+    if not store.exists(tenant_id, conversation_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
+    await _delete_attachments(request, audit, principal.id, tenant_id, conversation_id)
     if not store.delete(tenant_id, conversation_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
     audit.record(
@@ -117,25 +123,20 @@ async def delete_conversation(
         target_type="conversation",
         target_id=conversation_id,
     )
-    await _delete_attachments(request, audit, principal.id, tenant_id, conversation_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 async def _delete_attachments(
     request: Request, audit: AuditLog, actor: str, tenant_id: str, conversation_id: str
 ) -> None:
-    """Delete the attachments the conversation's runs were given (Phase 7.2b)."""
+    """Delete the attachments the conversation's runs were given (Phase 7.2b),
+    before the conversation itself: raises (503) if they cannot be."""
     runtime = getattr(request.app.state, "multimodal", None)
     service = runtime.attachments if runtime is not None else None
     if service is None:
         return
-    try:
-        deleted = await service.delete_for_conversation(tenant_id, conversation_id)
-    except Exception:
-        # The conversation is gone; its attachments still expire on time.
-        logger.exception("conversation attachments not deleted")
-        return
-    for attachment_id in deleted:
+
+    def deleted(attachment_id: str) -> None:
         audit.record(
             "attachment.deleted",
             actor=actor,
@@ -144,3 +145,13 @@ async def _delete_attachments(
             target_id=attachment_id,
             details={"reason": "conversation_deleted", "conversation_id": conversation_id},
         )
+
+    try:
+        await service.delete_for_conversation(tenant_id, conversation_id, on_deleted=deleted)
+    except Exception:
+        logger.exception("conversation attachments not deleted, the conversation is kept")
+        raise MediaUnavailableError(
+            "the conversation's attachments could not be deleted, so the conversation was "
+            "kept: try again",
+            code="attachment_storage_unavailable",
+        ) from None

@@ -484,16 +484,25 @@ class AttachmentService:
         )
 
     async def delete_for_conversation(
-        self, tenant_id: str, conversation_id: str
+        self,
+        tenant_id: str,
+        conversation_id: str,
+        *,
+        on_deleted: Callable[[str], None] | None = None,
     ) -> builtins.list[str]:
-        """Delete the attachments the runs of a (deleted) conversation used,
-        rows then files, like :meth:`delete`. Returns the ids deleted now
-        (those already deleted or expired are not counted)."""
+        """Delete the attachments the runs of a conversation used, rows then
+        files, like :meth:`delete`, calling ``on_deleted`` with each id as
+        its row goes (so a failure part way still reports those deleted).
+        Returns the ids deleted now (those already deleted are not counted).
+        A database error is raised; a file that cannot be removed is left to
+        the purge."""
         deleted: builtins.list[str] = []
         for attachment_id in self.registry.used_in_conversation(tenant_id, conversation_id):
             if not self.registry.delete(tenant_id, attachment_id):
                 continue  # already deleted
             deleted.append(attachment_id)
+            if on_deleted is not None:
+                on_deleted(attachment_id)
             try:
                 await asyncio.to_thread(self.files.delete, tenant_id, attachment_id)
             except OSError as exc:

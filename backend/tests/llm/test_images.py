@@ -116,6 +116,12 @@ def test_a_message_without_images_dumps_as_before():
         ("openai/gpt-4o-audio-preview", False),
         ("openai/gpt-4o-mini-transcribe", False),
         ("openai/gpt-4o-search-preview", False),
+        # Responses API only: the adapter calls Chat Completions.
+        ("openai/o3-pro", False),
+        ("openai/o3-pro-2025-06-10", False),
+        ("openai/gpt-5-pro", False),
+        ("openai/gpt-5-codex", False),
+        ("openai/gpt-5-mini", True),
         ("anthropic/claude-sonnet-5-5", True),
         ("anthropic/claude-haiku-4-5-20251001", True),
         ("anthropic/claude-3-haiku-20240307", True),

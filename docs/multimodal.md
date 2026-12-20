@@ -631,6 +631,11 @@ with nothing sent anywhere, unless:
    has a model that can see images (`422 model_lacks_vision`);
 7. the caller accepted the current image notice (`428 consent_required`).
 
+Consent is checked again when the run starts and before each task's attempt:
+once the caller withdraws it (`DELETE /api/v1/vision/consent`), the run's
+images are not sent to any further task, and the tasks that needed them
+fail. A model request already sent cannot be recalled.
+
 When the run starts, its images are read from the attachment store in an
 `images` span; if one was deleted or expired in between, or does not match
 its stored SHA-256, the run fails before any model is called.
@@ -640,7 +645,8 @@ its stored SHA-256, the run fails before any model is called.
 A model is given images only if the capability table says it can: the
 built-in table (OpenAI `gpt-4o*`, `gpt-4.1*`, `gpt-4-turbo*`, `gpt-5*`,
 `o1`, `o3`, `o4-mini*` and similar, without audio, realtime, transcription,
-speech or search variants; Anthropic `claude-*` since Claude 3; Google
+speech or search variants, nor the pro and codex models, which the Responses
+API alone serves and the adapter does not call; Anthropic `claude-*` since Claude 3; Google
 `gemini-*` without embedding or speech models), plus `VISION_MODELS`. Ollama
 models are not in the table: declare the ones you installed with vision,
 e.g. `VISION_MODELS=ollama/llava*,ollama/gemma3*`.
@@ -693,8 +699,11 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
 
 - Deleting a conversation (`DELETE /api/v1/conversations/{id}`) deletes the
   attachments its runs were given, rows and files, each audited as
-  `attachment.deleted` with `reason: conversation_deleted`. An attachment
-  used in several conversations goes with the first one deleted.
+  `attachment.deleted` with `reason: conversation_deleted`. They go first:
+  if that fails, the conversation is kept and the request answers `503
+  attachment_storage_unavailable`, so deleting it again deletes both. An
+  attachment used in several conversations goes with the first one
+  deleted.
 - Deleting an attachment, or its expiry, leaves the runs that used it
   holding a reference to nothing; resuming such a run answers `409`.
 - Nothing here deletes what a provider received: each provider's terms

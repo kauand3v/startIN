@@ -53,9 +53,15 @@ class SeeingAgent(FakeAgent):
 
 
 class Loader:
-    def __init__(self, error: Exception | None = None):
+    def __init__(self, error: Exception | None = None, *, consent: bool = True):
         self.error = error
+        self.consent = consent
         self.calls: list[tuple[str, list[str]]] = []
+        self.consent_checks: list[tuple[str, str | None]] = []
+
+    def may_send(self, tenant_id, principal_id):
+        self.consent_checks.append((tenant_id, principal_id))
+        return self.consent
 
     async def load(self, tenant_id, attachments):
         self.calls.append((tenant_id, [a.id for a in attachments]))
@@ -329,3 +335,47 @@ def test_the_run_created_audit_counts_images(tmp_path):
     )[::-1]
     assert with_images.details["attachments"] == 2
     assert "attachments" not in text_only.details
+
+
+# -- consent withdrawn ------------------------------------------------------
+
+
+def test_a_run_whose_consent_was_withdrawn_before_it_started_sends_nothing():
+    analyst = SeeingAgent("analyst")
+    loader = Loader(consent=False)
+    orch = orchestrator([analyst], loader=loader)
+    run = asyncio.run(
+        orch.run("o", agent="analyst", tenant_id="acme", attachments=[A1], actor="key:1")
+    )
+    assert run.status is RunStatus.FAILED
+    assert "no longer accepted" in run.error
+    assert loader.consent_checks == [("acme", "key:1")] and loader.calls == []
+    assert analyst.tasks == []
+
+
+def test_consent_withdrawn_between_tasks_stops_the_images():
+    planner = ScriptedClient(
+        [plan_json(("t1", "analyst", "look", []), ("t2", "analyst", "compare", ["t1"]))]
+    )
+    loader = Loader()
+
+    async def first_then_withdraw(task):
+        loader.consent = False  # the caller withdraws while t1 runs
+        return "seen"
+
+    analyst = SeeingAgent("analyst", first_then_withdraw)
+    orch = orchestrator([analyst], planner=planner, loader=loader)
+    run = asyncio.run(orch.run("o", tenant_id="acme", attachments=[A1], actor="key:1"))
+
+    assert run.status is RunStatus.FAILED
+    assert [t.instruction for t in analyst.tasks] == ["look"]  # t2 never got the images
+    t2 = run.task("t2")
+    assert t2.status.value == "failed" and "no longer accepted" in t2.error
+    assert t2.attempts == 0
+
+
+def test_text_runs_never_ask_for_consent():
+    loader = Loader(consent=False)
+    orch = orchestrator([SeeingAgent("analyst")], loader=loader)
+    run = asyncio.run(orch.run("o", agent="analyst", tenant_id="acme", actor="key:1"))
+    assert run.status is RunStatus.COMPLETED and loader.consent_checks == []
