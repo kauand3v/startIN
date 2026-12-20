@@ -11,6 +11,9 @@ The form must hold exactly one file part, under ``file_field``, and may hold
 the text fields listed in ``text_fields`` (each at most
 ``max_text_bytes``). Anything else (a second file, an unknown field, a
 repeated field, a broken body) is refused with ``malformed_upload`` (422).
+So is a preamble, text before the first boundary: RFC 2046 lets parsers skip
+it (``python-multipart`` does since 0.0.37), but no client sends one, and
+content another parser might read differently is refused here instead.
 Only the file name's extension is ever used; the name is not stored, logged
 or passed on.
 """
@@ -198,13 +201,27 @@ async def read_upload(
             "on_end": reader.on_end,
         },
     )
+    delimiter = b"--" + boundary
+    #: The first bytes, held until they show the body starts with its boundary
+    #: (after blank lines, if any); ``None`` once they did.
+    head: bytes | None = b""
     received = 0
     try:
         async for chunk in chunks:
             received += len(chunk)
             if received > max_total:
                 raise MediaTooLargeError(f"the upload is larger than {max_file_bytes} bytes")
+            if head is not None:
+                head += chunk
+                start = head.lstrip(b"\r\n")
+                if not (start.startswith(delimiter) or delimiter.startswith(start)):
+                    raise _malformed("the multipart body must start with its boundary")
+                if len(start) < len(delimiter):
+                    continue
+                chunk, head = head, None
             parser.write(chunk)
+        if head is not None:  # it ended before its first boundary
+            parser.write(head)
         parser.finalize()
     except MultipartParseError:
         raise _malformed("the multipart body cannot be read") from None

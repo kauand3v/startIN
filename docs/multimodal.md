@@ -176,7 +176,7 @@ succeed later carry `Retry-After`.
 | Code | Status | Meaning |
 | --- | --- | --- |
 | `media_empty` | 422 | The upload has no content |
-| `malformed_upload` | 422 | The multipart body cannot be read, or a field is missing, repeated or unknown |
+| `malformed_upload` | 422 | The multipart body cannot be read, has text before its first boundary, or a field is missing, repeated or unknown |
 | `invalid_language` | 422 | The language hint is not an ISO 639 code |
 | `upload_timeout` | 408 | The upload did not arrive within `MEDIA_UPLOAD_TIMEOUT_SECONDS` |
 | `image_unreadable` | 422 | The image cannot be decoded |
