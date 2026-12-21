@@ -132,22 +132,44 @@ sys.exit("qdrant answered without an API key")
 '
 echo "ok: qdrant requires its API key"
 
+# Waits, for at most $2 seconds, until Docker reports the Redis container's
+# health as $1. This polls Docker's own status, not /ready: the two differ for
+# up to one healthcheck interval. On timeout it prints Redis's health log, and
+# finish() then prints the containers' logs.
+redis_id=$("${compose[@]}" ps -q redis)
+wait_redis_health() {
+  local want=$1 timeout=$2 got
+  local deadline=$((SECONDS + timeout))
+  while :; do
+    got=$(docker inspect -f '{{.State.Health.Status}}' "$redis_id" 2>&1) || true
+    if [ "$got" = "$want" ]; then
+      echo "ok: redis is $want"
+      return 0
+    fi
+    [ "$SECONDS" -lt "$deadline" ] || break
+    sleep 1
+  done
+  echo "redis health status and its last healthcheck probes, oldest first:" >&2
+  docker inspect -f '{{.State.Health.Status}} (failing streak {{.State.Health.FailingStreak}}){{range .State.Health.Log}}{{"\n"}}  {{.Start}} exit {{.ExitCode}}: {{.Output}}{{end}}' \
+    "$redis_id" >&2 || true
+  fail "redis is still $got after ${timeout}s, expected $want"
+}
+
 # Redis is only a cache: while it fails its healthcheck (here: its password
 # changed under it), Compose still recreates the backend, which reports the
 # cache as failing instead of waiting for Redis.
 "${compose[@]}" exec -T redis sh -c \
   'REDISCLI_AUTH="$(cat /run/secrets/redis_password)" redis-cli CONFIG SET requirepass smoke-rotated' >/dev/null
-redis_id=$("${compose[@]}" ps -q redis)
-redis_health() { docker inspect -f '{{.State.Health.Status}}' "$redis_id"; }
-for _ in $(seq 60); do
-  [ "$(redis_health)" = unhealthy ] && break
-  sleep 2
-done
-[ "$(redis_health)" = unhealthy ] || fail "redis did not become unhealthy"
+wait_redis_health unhealthy 120
 "${compose[@]}" up -d --force-recreate backend || fail "backend not started while redis is unhealthy"
 wait_ready degraded '{"database": "ok", "cache": "error", "vector_store": "ok"}'
 "${compose[@]}" exec -T redis sh -c \
   'REDISCLI_AUTH=smoke-rotated redis-cli CONFIG SET requirepass "$(cat /run/secrets/redis_password)"' >/dev/null
+# The backend's /ready turns ok as soon as it reconnects with the right
+# password, but Docker keeps Redis marked unhealthy until its next healthcheck
+# passes (every 5 s). `up --wait` below fails at once on a dependency still
+# marked unhealthy, so wait for Docker itself to see Redis healthy again.
+wait_redis_health healthy 60
 wait_ready ready "$all_ok"
 echo "ok: backend (re)starts while redis is unhealthy"
 
