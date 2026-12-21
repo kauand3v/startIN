@@ -136,6 +136,17 @@ hourly. See [multimodal.md](multimodal.md#image-attachments-phase-72a).
   longer than the attachment retention you promise.
 - Plan disk space for up to `ATTACHMENTS_MAX_PER_TENANT` images per tenant
   (a stored image is usually a few hundred KB).
+- Turning `ATTACHMENTS_ENABLED` off removes the attachment routes, uploads,
+  reads and the hourly purge, but not the cleanup of deleted conversations:
+  every startup deletes the images that only deleted conversations used,
+  whatever the flags (audited as `attachment.reconciled`). A conversation
+  deleted while the flag is off keeps its images until then, so restart the
+  backend when they must go at once. Keep `ATTACHMENTS_DIR` pointing at the
+  same directory after turning the flag off: the reconciliation never
+  creates it, takes a directory that does not exist to hold no image (it
+  then removes only database rows), and refuses (keeping the rows, logging
+  an error) one that is a link or a shared directory. See
+  [multimodal.md](multimodal.md#startup-reconciliation-of-deleted-conversations).
 
 ## Images for models (optional, Phase 7.2b)
 

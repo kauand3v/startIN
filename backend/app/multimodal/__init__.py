@@ -25,6 +25,9 @@ and multimodal workflows), with no user-facing feature of its own:
   :func:`sanitize_image`).
 - :mod:`.attachments`: sanitised images kept for a limited time
   (:class:`AttachmentService`, table ``attachments``).
+- :mod:`.reconciliation`: removes, at every startup and whatever the flags,
+  the attachments only deleted conversations used
+  (:func:`reconcile_at_startup`).
 - :mod:`.vision`: images for models (Phase 7.2b): the image processing
   notice (:func:`image_notice`) and the loader of a run's images
   (:class:`AttachmentImages`).
@@ -36,7 +39,8 @@ and multimodal workflows), with no user-facing feature of its own:
   (:class:`MultimodalRuntime`, built when ``MULTIMODAL_ENABLED`` is on).
 
 Media content is never stored in the database, logged or cached. With
-``MULTIMODAL_ENABLED`` off (the default) nothing here is built. The audio
+``MULTIMODAL_ENABLED`` off (the default) nothing here is built, except the
+startup reconciliation of :mod:`.reconciliation`, which only deletes. The audio
 routes of Phase 7.1 (:mod:`app.api.routes.audio`) are mounted only when
 ``VOICE_ENABLED`` is on too, and the attachment routes of Phase 7.2a
 (:mod:`app.api.routes.attachments`) only when ``ATTACHMENTS_ENABLED`` is.
@@ -83,6 +87,12 @@ from .errors import (
 )
 from .formats import FORMATS, FORMATS_BY_NAME, MediaFormat, Modality, detect_format, formats_for
 from .images import ImageLimits, SanitizedImage, sanitize_image
+from .reconciliation import (
+    ReconciliationReport,
+    attachments_dir_from_env,
+    reconcile_at_startup,
+    reconcile_deleted_conversations,
+)
 from .runtime import (
     MediaSlots,
     MultimodalRuntime,
@@ -146,6 +156,7 @@ __all__ = [
     "ProviderFailureError",
     "ProviderMisconfiguredError",
     "ProviderTimeoutError",
+    "ReconciliationReport",
     "SQLiteConsentStore",
     "SanitizedImage",
     "SQLiteMediaUsageStore",
@@ -158,6 +169,7 @@ __all__ = [
     "TranscriptionRequest",
     "UnsupportedMediaTypeError",
     "UploadTimeoutError",
+    "attachments_dir_from_env",
     "build_attachment_service",
     "build_multimodal_runtime",
     "check_duration",
@@ -167,5 +179,7 @@ __all__ = [
     "image_notice",
     "install_error_handler",
     "read_limited",
+    "reconcile_at_startup",
+    "reconcile_deleted_conversations",
     "sanitize_image",
 ]

@@ -762,7 +762,7 @@ An append-only record of security-relevant actions, in SQLite (table
 the multimodal flags `consent.accepted`, `consent.revoked`,
 `media.temp_swept`, `audio.transcribed`, `audio.rejected`,
 `attachment.uploaded`, `attachment.rejected`, `attachment.deleted`,
-`attachment.expired`. Each event has
+`attachment.expired`, `attachment.used`, `attachment.reconciled`. Each event has
 the time, tenant, actor (`key:<id>`, `shared-key`, `agent:<name>`,
 `slack:<user>`, `cli`, or `anonymous` for a request without a known key),
 outcome, target, request id and a few details.
@@ -1087,7 +1087,11 @@ The images are labelled A1, A2... and sent inline (base64) only to models
 the capability table says can see them; a run whose agents have none is
 refused (`422 model_lacks_vision`), as is one without consent (`428`). The
 run, its conversation, logs and traces keep labels and references, never
-images; deleting a conversation deletes the attachments its runs used.
+images; deleting a conversation deletes the attachments its runs used (at
+once with `ATTACHMENTS_ENABLED`; otherwise the next startup does, whatever
+the flags: `app/multimodal/reconciliation.py`, tested in
+`tests/multimodal/test_reconciliation.py` and
+`tests/test_attachment_reconciliation.py`).
 Requests without images are sent byte for byte as before. Details,
 limitations and error codes are in
 [docs/multimodal.md](../docs/multimodal.md#images-for-models-phase-72b).

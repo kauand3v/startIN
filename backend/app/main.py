@@ -101,9 +101,11 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     from app.multimodal import (
         AttachmentImages,
         MultimodalSettings,
+        attachments_dir_from_env,
         build_attachment_service,
         build_multimodal_runtime,
         image_notice,
+        reconcile_at_startup,
     )
     from app.multimodal.providers import build_speech_providers
     from app.multimodal.vision import endpoint_host
@@ -251,6 +253,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             tooling.executor.tenant_permissions = tenant_permissions
 
     multimodal = None
+    attachments_dir = Path(settings.sqlite_path).resolve().parent / "attachments"
     if settings.multimodal_enabled:
         mm_settings = MultimodalSettings.from_env()
         if settings.voice_enabled and not mm_settings.speech_chain():
@@ -274,7 +277,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             multimodal.attachments = build_attachment_service(
                 mm_settings,
                 db,
-                default_dir=Path(settings.sqlite_path).resolve().parent / "attachments",
+                default_dir=attachments_dir,
                 audit=audit_log,
             )
         if settings.image_input_enabled and multimodal.attachments is not None:
@@ -301,6 +304,19 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
                     "IMAGE_INPUT_ENABLED is on but no agent's models can see images: "
                     "runs with attachments are refused (see VISION_MODELS)"
                 )
+
+    # Attachments that only deleted conversations used (a conversation deleted
+    # while ATTACHMENTS_ENABLED was off keeps them): removed at every startup,
+    # whatever the flags, before any request is accepted. Builds no attachment
+    # service and never stops startup.
+    reconcile_at_startup(
+        db,
+        files=multimodal.attachments.files
+        if multimodal is not None and multimodal.attachments is not None
+        else None,
+        attachments_dir=attachments_dir_from_env(attachments_dir),
+        audit=audit_log,
+    )
 
     slack = None
     if slack_client is not None and (slack_settings.events_enabled or notifier is not None):

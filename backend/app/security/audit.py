@@ -51,9 +51,16 @@ Recorded actions:
 ``attachment.rejected``    an image upload was refused (details: the code)
 ``attachment.deleted``     an attachment was deleted by a caller, or with
                            the conversation it was used in (Phase 7.2b;
-                           details: reason and conversation)
+                           details: reason and conversation), or at startup
+                           because only deleted conversations used it
+                           (actor ``system``, reason
+                           ``conversation_reconciled``)
 ``attachment.expired``     expired attachments and stray files were purged
                            (actor ``system``; details: how many)
+``attachment.reconciled``  the startup reconciliation of deleted
+                           conversations deleted, kept or failed to delete
+                           attachments (actor ``system``; details: counts;
+                           ``failure`` when some are left for next time)
 ``attachment.used``        a run was given attachments (Phase 7.2b; target:
                            the run; details: the attachment ids, how many,
                            the run it resumes)

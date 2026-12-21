@@ -29,7 +29,11 @@ attachment, tenant, run, conversation, when). Deleting a conversation
 deletes the attachments its runs used
 (:meth:`AttachmentService.delete_for_conversation`). A use row goes with its
 attachment (deleted, or expired and purged), so it is kept no longer than
-the image.
+the image. A conversation deleted while this service is not built
+(``ATTACHMENTS_ENABLED`` off) leaves its uses behind: every startup removes
+them, and the attachments only deleted conversations used, with
+:mod:`.reconciliation` (which uses :meth:`AttachmentFiles.check_root`, never
+:meth:`AttachmentFiles.prepare`).
 """
 
 from __future__ import annotations
@@ -269,15 +273,32 @@ class AttachmentFiles:
         if self.root.exists() and not self.root.is_dir():
             raise ValueError(f"ATTACHMENTS_DIR is not a directory: {self.root}")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = self.root.lstat()
+        info = self._check(self.root.lstat())
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            self.root.chmod(0o700)
+
+    def check_root(self) -> bool:
+        """Check the root without creating or changing it (for cleanup while
+        ``ATTACHMENTS_ENABLED`` is off). ``False`` if it does not exist, so
+        holds no file; ``ValueError`` for a root that must not be used, with
+        the rules of :meth:`prepare`."""
+        try:
+            info = self.root.lstat()
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"ATTACHMENTS_DIR must not be a symbolic link: {self.root}")
+        self._check(info)
+        return True
+
+    def _check(self, info: os.stat_result) -> os.stat_result:
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError(f"ATTACHMENTS_DIR is not a directory: {self.root}")
         if info.st_mode & (stat.S_IWOTH | stat.S_ISVTX):
             raise ValueError(
                 f"ATTACHMENTS_DIR must be a directory of its own, not a shared one: {self.root}"
             )
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            self.root.chmod(0o700)
+        return info
 
     @contextlib.contextmanager
     def _dir(self, tenant_id: str, *, create: bool) -> Iterator[int]:

@@ -11,6 +11,9 @@ Deleting a conversation also deletes the image attachments its runs were
 given (Phase 7.2b), each audited as ``attachment.deleted``. They are deleted
 first: if that fails, the conversation is kept and the request answers
 ``503 attachment_storage_unavailable``, so deleting it again deletes both.
+While ``ATTACHMENTS_ENABLED`` is off there is no attachment service: only
+the conversation is deleted, and the next startup deletes its attachments
+(:mod:`app.multimodal.reconciliation`).
 """
 
 from __future__ import annotations
