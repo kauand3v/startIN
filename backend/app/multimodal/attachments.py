@@ -366,7 +366,9 @@ class AttachmentFiles:
         self, on_error: Callable[[OSError], None] | None = None
     ) -> Iterator[tuple[str, str, float]]:
         """``(tenant, name, mtime)`` of every regular file under the root's
-        tenant directories (links and other entries are skipped). With
+        tenant directories (links and other entries are skipped). A file or
+        tenant directory that goes while it is listed (an upload renaming its
+        partial write, an attachment being deleted) is skipped. With
         ``on_error``, a tenant directory that cannot be read is reported to it
         and skipped, and the others are still listed; without, it raises."""
         with os.scandir(self.root) as tenants:
@@ -374,12 +376,9 @@ class AttachmentFiles:
                 if not tenant.is_dir(follow_symlinks=False):
                     continue
                 try:
-                    with os.scandir(tenant.path) as files:
-                        found = [
-                            (tenant.name, entry.name, entry.stat(follow_symlinks=False).st_mtime)
-                            for entry in files
-                            if entry.is_file(follow_symlinks=False)
-                        ]
+                    found = _files_of(tenant)
+                except FileNotFoundError:
+                    continue
                 except OSError as exc:
                     if on_error is None:
                         raise
@@ -394,6 +393,22 @@ class AttachmentFiles:
             raise ValueError("invalid entry name")
         with self._dir(tenant_id, create=False) as tenant, contextlib.suppress(FileNotFoundError):
             os.unlink(name, dir_fd=tenant)
+
+
+def _files_of(tenant: os.DirEntry[str]) -> builtins.list[tuple[str, str, float]]:
+    """``(tenant, name, mtime)`` of the regular files of one tenant directory;
+    a file that goes between the listing and its ``stat`` is skipped."""
+    found = []
+    with os.scandir(tenant.path) as files:
+        for entry in files:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except FileNotFoundError:
+                continue
+            found.append((tenant.name, entry.name, mtime))
+    return found
 
 
 class AttachmentService:

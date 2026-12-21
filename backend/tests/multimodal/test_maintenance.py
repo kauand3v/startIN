@@ -566,6 +566,69 @@ def test_one_unreadable_tenant_directory_does_not_stop_the_sweep(world, monkeypa
     assert strays["acme"].exists() and not strays["globex"].exists()
 
 
+class _VanishedEntry:
+    """A directory entry whose file goes (an upload renaming its partial
+    write, an attachment being deleted) between the listing and the stat."""
+
+    def __init__(self, entry):
+        self._entry, self.name, self.path = entry, entry.name, entry.path
+
+    def is_file(self, *, follow_symlinks=True):
+        return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+    def stat(self, *, follow_symlinks=True):
+        os.unlink(self.path)
+        raise FileNotFoundError(2, "No such file or directory")
+
+
+def test_a_file_gone_while_listed_is_skipped_and_the_tenant_still_swept(world, monkeypatch):
+    world.upload(tenant="acme")
+    stray, gone = world.root / "acme" / ("c" * 32), world.root / "acme" / ("d" * 32)
+    for path in (stray, gone):
+        path.write_bytes(b"x")
+        world.age(path)
+    real = os.scandir
+
+    class Listing:
+        def __init__(self, path):
+            self._it = real(path)
+
+        def __enter__(self):
+            return [_VanishedEntry(e) if e.name == gone.name else e for e in self._it]
+
+        def __exit__(self, *exc):
+            self._it.close()
+
+    def scandir(path="."):
+        return Listing(path) if str(path) == str(world.root / "acme") else real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    report = world.purge()
+
+    assert (report.strays, report.failed) == (1, 0)
+    assert not stray.exists() and not gone.exists()
+
+
+def test_a_tenant_directory_gone_while_listed_is_not_a_failure(world, monkeypatch):
+    world.upload(tenant="globex")
+    (world.root / "acme").mkdir()
+    stray = world.root / "globex" / ("c" * 32)
+    stray.write_bytes(b"x")
+    world.age(stray)
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(world.root / "acme"):
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    report = world.purge()
+
+    assert (report.strays, report.failed) == (1, 0)
+    assert not stray.exists()
+
+
 def test_expired_rows_are_read_through_the_expiry_index(world, monkeypatch):
     world.upload()
     world.clock.now += timedelta(days=8)
