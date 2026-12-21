@@ -101,8 +101,6 @@ startIN is the product name. The source code still uses its original technical i
 | API key prefix and Prometheus metric prefix | `kai_`, `koreai_` |
 | Slack app manifest name | `KoreAI` (`integrations/slack/manifest.json`) |
 
-The file `KoreAI_ Emblema.webp` at the repository root is an earlier brand asset. It is not part of the startIN identity.
-
 ---
 
 ## Product overview
@@ -1030,8 +1028,7 @@ startIN/
 │   ├── multimodal.md           Phase 7 multimodal reference (settings, errors, retention)
 │   └── go-gateway-evaluation.md  Evaluation of the Go gateway prototype
 ├── prototypes/                 Earlier Python and Go prototypes, not used by the product
-├── .github/workflows/          ci.yml (quality gates), release.yml (images on GHCR)
-└── KoreAI_ Emblema.webp        Earlier brand asset, not part of the startIN identity
+└── .github/workflows/          ci.yml (quality gates), release.yml (images on GHCR)
 ```
 
 | Important file | Why it matters |
