@@ -1,6 +1,6 @@
 # Infrastructure
 
-Local development stack for KoreAI (Phases 1 to 6), and the production stack (Phase 6).
+Local development stack for startIN (KoreAI in the code), and the production stack. The development stack does not pass the Phase 7 multimodal settings to the backend; the production stack passes all of `production.env`.
 
 ## What is here
 
@@ -11,7 +11,8 @@ Local development stack for KoreAI (Phases 1 to 6), and the production stack (Ph
 | `compose/docker-compose.prod.yml` | Production: released images, secrets in files, Redis and (with `--profile knowledge`) Qdrant behind credentials. See [docs/deployment.md](../docs/deployment.md). |
 | `compose/production.env.example` | Backend settings for the production stack; copy to `production.env` (not committed). |
 | `compose/secrets/` | Secret files for the production stack (only its README is committed). |
-| `compose/smoke-test.sh`, `compose/prod-smoke-test.sh` | Smoke tests of the two stacks, run in CI. |
+| `compose/smoke-test.sh`, `compose/prod-smoke-test.sh` | Smoke tests of the two stacks, run in CI. The production one follows the restore procedure of [docs/deployment.md](../docs/deployment.md#restoring). |
+| `compose/wait-for-health.sh` | Waits, with a bound, until Docker reports a container's health (for example Redis `healthy`); used by the restore runbook and the production smoke test. |
 | `compose/config/` | Mounted read-only at `/config` in the backend: put `tools.json` here (tools and connectors, Phase 4). |
 | `compose/connectors.env.example` | Secrets of REST connectors; copy to `connectors.env` (not committed). |
 | `../backend/Dockerfile` | FastAPI image (`uvicorn app.main:app`, port 8000, non-root, healthcheck on `/health`, at most 10 s to finish open requests on shutdown). |
