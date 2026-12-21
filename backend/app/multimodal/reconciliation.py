@@ -21,14 +21,17 @@ source of truth:
   only to runs without a conversation) are never touched, and nothing here
   reads or changes ``expires_at``: expiry stays the purge's job.
 
-Each attachment is decided and deleted in one write transaction
-(``BEGIN IMMEDIATE``): its uses are read again inside it, so a use recorded
-meanwhile by an existing conversation keeps it. Its file is removed inside
-that transaction, before its rows are deleted. If the file cannot be removed
-the rows stay, so nothing is lost track of, and the next startup (or
-maintenance round) tries again. If the database fails after the file went,
-the rows stay without a file, and the next one deletes them (a missing file
-counts as removed).
+Each attachment is decided in a write transaction (``BEGIN IMMEDIATE``):
+its uses are read again inside it, so a use recorded meanwhile by an
+existing conversation keeps it. Its file is then removed, outside any
+transaction (no database lock is held for file I/O), and its rows in a
+second transaction. Nothing can give it a new use in between: at startup no
+request is served yet, and the hourly rounds run only while the attachment
+service is not built, when no run can be given attachments. If the file
+cannot be removed the rows stay, so nothing is lost track of, and the next
+startup (or maintenance round) tries again. If the database fails after the
+file went, the rows stay without a file, and the next one deletes them (a
+missing file counts as removed).
 
 Files are removed only through :class:`.AttachmentFiles`: ``<root>/<tenant>/
 <32 hex>``, opened relative to the root's descriptor without following
@@ -258,19 +261,25 @@ def _reconcile_one(
             )
             report.kept += 1
             return
-        try:
-            file_removed = files.delete(tenant_id, attachment_id)
-        except (OSError, ValueError) as exc:
-            # Keep the rows: the next startup (or maintenance round) tries again.
-            logger.error(
-                "attachment of a deleted conversation not removed, kept for the next "
-                "startup or maintenance round tenant=%s attachment=%s error=%s",
-                tenant_id,
-                attachment_id,
-                _error_name(exc),
-            )
-            report.failed += 1
-            return
+    # Only deleted conversations use it. The file goes outside the transaction,
+    # so no database lock is held for file I/O (the hourly rounds run while
+    # requests are served). Nothing can give it a new use meanwhile: at startup
+    # no request is served yet, and the hourly rounds run only while the
+    # attachment service is not built, when no run can be given attachments.
+    try:
+        file_removed = files.delete(tenant_id, attachment_id)
+    except (OSError, ValueError) as exc:
+        # Keep the rows: the next startup (or maintenance round) tries again.
+        logger.error(
+            "attachment of a deleted conversation not removed, kept for the next "
+            "startup or maintenance round tenant=%s attachment=%s error=%s",
+            tenant_id,
+            attachment_id,
+            _error_name(exc),
+        )
+        report.failed += 1
+        return
+    with db.transaction():
         report.uses_removed += db.execute(
             "DELETE FROM attachment_uses WHERE tenant_id = ? AND attachment_id = ?", key
         )

@@ -771,8 +771,10 @@ Safeguards:
   rounds run only while the attachment service is not built, when no run
   can be given images, so no use can be recorded during them (the backend
   is one process per SQLite database).
-- The file goes first, inside that transaction. If it cannot be removed,
-  the rows stay and the next startup or maintenance round tries again
+- The file goes first, after that transaction and before a second one
+  that deletes the rows, so no database lock is held while a file is
+  removed (nothing can record a use in between, see above). If it cannot
+  be removed, the rows stay and the next startup or maintenance round tries again
   (`ERROR` log with the tenant, the attachment id and the error code, never
   a path or image data). If the database fails after the file went, the
   rows stay without a file and the next one deletes them.

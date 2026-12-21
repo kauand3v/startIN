@@ -544,6 +544,95 @@ def test_a_stray_that_cannot_be_removed_is_counted_and_retried(world, monkeypatc
     assert world.purge().strays == 1 and not stray.exists()
 
 
+def test_one_unreadable_tenant_directory_does_not_stop_the_sweep(world, monkeypatch):
+    world.upload(tenant="acme")
+    world.upload(tenant="globex")
+    strays = {}
+    for tenant in ("acme", "globex"):
+        strays[tenant] = world.root / tenant / ("c" * 32)
+        strays[tenant].write_bytes(b"x")
+        world.age(strays[tenant])
+    real = os.scandir
+
+    def scandir(path="."):
+        if str(path) == str(world.root / "acme"):
+            raise PermissionError(13, "denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    report = world.purge()
+
+    assert (report.strays, report.failed) == (1, 1)
+    assert strays["acme"].exists() and not strays["globex"].exists()
+
+
+def test_expired_rows_are_read_through_the_expiry_index(world, monkeypatch):
+    world.upload()
+    world.clock.now += timedelta(days=8)
+    real, reads = world.db.query, []
+
+    def recording(sql, params=()):
+        if "expires_at <=" in sql:
+            reads.append((sql, params))
+        return real(sql, params)
+
+    monkeypatch.setattr(world.db, "query", recording)
+    world.purge()
+
+    sql, params = reads[0]
+    plan = real(f"EXPLAIN QUERY PLAN {sql}", params)
+    assert any("USING INDEX ix_attachments_expiry" in row["detail"] for row in plan)
+
+
+def test_kept_rows_do_not_stop_the_paging(world):
+    ids = sorted(world.upload() for _ in range(4))  # one expires_at for all
+    stuck = ids[1]
+    path = world.root / "acme" / stuck
+    path.unlink()
+    path.mkdir()
+    (path / "inner").write_bytes(b"x")
+    world.clock.now += timedelta(days=8)
+
+    report = purge_attachments(world.db, world.files, now=world.clock(), batch_size=1)
+
+    assert (report.expired, report.failed) == (3, 1) and world.rows() == {stuck}
+
+
+def _lock_is_free(db) -> bool:
+    # From another thread: the database's lock is reentrant for this one.
+    free = []
+
+    def probe():
+        if db._lock.acquire(timeout=0.5):
+            db._lock.release()
+            free.append(True)
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    return bool(free)
+
+
+def test_no_database_lock_is_held_while_a_file_is_removed(world, monkeypatch):
+    gone = world.conversation()
+    expired, of_gone = world.upload(), world.upload()
+    world.use(of_gone, gone)
+    world.delete_conversation(gone)
+    world.clock.now += timedelta(days=8)
+    delete = AttachmentFiles.delete
+    seen = []
+
+    def checking(self, tenant_id, attachment_id):
+        seen.append((attachment_id, _lock_is_free(world.db)))
+        return delete(self, tenant_id, attachment_id)
+
+    monkeypatch.setattr(AttachmentFiles, "delete", checking)
+    world.maintenance().run_once()  # reconciliation, then expiry
+
+    assert sorted(seen) == sorted([(of_gone, True), (expired, True)])
+    assert world.rows() == world.stored() == set()
+
+
 # Concurrent use -------------------------------------------------------------
 
 

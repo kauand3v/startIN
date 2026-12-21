@@ -362,18 +362,30 @@ class AttachmentFiles:
             return False
         return True
 
-    def entries(self) -> Iterator[tuple[str, str, float]]:
+    def entries(
+        self, on_error: Callable[[OSError], None] | None = None
+    ) -> Iterator[tuple[str, str, float]]:
         """``(tenant, name, mtime)`` of every regular file under the root's
-        tenant directories (links and other entries are skipped)."""
+        tenant directories (links and other entries are skipped). With
+        ``on_error``, a tenant directory that cannot be read is reported to it
+        and skipped, and the others are still listed; without, it raises."""
         with os.scandir(self.root) as tenants:
             for tenant in tenants:
                 if not tenant.is_dir(follow_symlinks=False):
                     continue
-                with os.scandir(tenant.path) as files:
-                    for entry in files:
-                        if entry.is_file(follow_symlinks=False):
-                            mtime = entry.stat(follow_symlinks=False).st_mtime
-                            yield tenant.name, entry.name, mtime
+                try:
+                    with os.scandir(tenant.path) as files:
+                        found = [
+                            (tenant.name, entry.name, entry.stat(follow_symlinks=False).st_mtime)
+                            for entry in files
+                            if entry.is_file(follow_symlinks=False)
+                        ]
+                except OSError as exc:
+                    if on_error is None:
+                        raise
+                    on_error(exc)
+                    continue
+                yield from found
 
     def remove_name(self, tenant_id: str, name: str) -> None:
         """Remove one entry found by :meth:`entries` (a file or a leftover
@@ -659,11 +671,11 @@ def purge_attachments(
         return report
     after = ("", "")
     while batch := _expired(db, now=now, after=after, limit=batch_size):
-        for tenant_id, attachment_id in batch:
+        for expires_at, tenant_id, attachment_id in batch:
             _expire_one(
                 db, files if root_exists else None, report, (tenant_id, attachment_id), now, uses
             )
-        after = batch[-1]
+            after = (expires_at, attachment_id)
     if uses:
         report.uses_removed += db.execute(_DANGLING_USES)
     if root_exists:
@@ -704,15 +716,16 @@ def attachment_tables(db: SQLiteDatabase) -> set[str]:
 
 def _expired(
     db: SQLiteDatabase, *, now: datetime, after: tuple[str, str], limit: int
-) -> builtins.list[tuple[str, str]]:
-    """``(tenant, id)`` of attachments expired at ``now``, in order, after ``after``
-    (a row the purge had to keep is not read again in the same purge)."""
+) -> builtins.list[tuple[str, str, str]]:
+    """``(expires_at, tenant, id)`` of attachments expired at ``now``, in
+    ``(expires_at, id)`` order (the expiry index bounds each batch), after
+    ``after`` (a row the purge had to keep is not read again in the same purge)."""
     rows = db.query(
-        "SELECT tenant_id, id FROM attachments WHERE expires_at <= ? "
-        "AND (tenant_id, id) > (?, ?) ORDER BY tenant_id, id LIMIT ?",
+        "SELECT expires_at, tenant_id, id FROM attachments WHERE expires_at <= ? "
+        "AND (expires_at, id) > (?, ?) ORDER BY expires_at, id LIMIT ?",
         (now.isoformat(), *after, limit),
     )
-    return [(row["tenant_id"], row["id"]) for row in rows]
+    return [(row["expires_at"], row["tenant_id"], row["id"]) for row in rows]
 
 
 def _expire_one(
@@ -756,8 +769,15 @@ def _expire_one(
 def _remove_strays(
     db: SQLiteDatabase, files: AttachmentFiles, report: PurgeReport, now: float
 ) -> None:
+    def unreadable(exc: OSError) -> None:
+        # One tenant directory: the others are still swept.
+        logger.error(
+            "stray attachment files of a tenant could not be listed error=%s", _error_name(exc)
+        )
+        report.failed += 1
+
     try:
-        entries = builtins.list(files.entries())
+        entries = builtins.list(files.entries(on_error=unreadable))
     except FileNotFoundError:
         return
     except OSError as exc:
