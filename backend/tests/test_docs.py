@@ -17,11 +17,14 @@ README = ROOT / "README.md"
 DEPLOYMENT = ROOT / "docs" / "deployment.md"
 COMPOSE = ROOT / "infrastructure" / "compose"
 
-# The maintained documentation; prototypes/ and node_modules/ are not checked.
+# The maintained documentation. Not checked: prototypes/, installed packages,
+# and hidden directories (.git, .venv, and tool caches such as .pytest_cache,
+# which write their own README.md), so the set is the same locally and in CI.
+SKIPPED = {"prototypes", "node_modules", "site-packages"}
 DOCS = sorted(
     path
     for path in ROOT.rglob("*.md")
-    if not {"prototypes", "node_modules", ".git"} & set(path.relative_to(ROOT).parts)
+    if not any(part in SKIPPED or part.startswith(".") for part in path.relative_to(ROOT).parts)
 )
 
 FENCE = re.compile(r"^\s*(```|~~~)")
