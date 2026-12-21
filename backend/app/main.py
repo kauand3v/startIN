@@ -467,6 +467,7 @@ def create_app(
         app.state.multimodal = services.multimodal
         if services.multimodal is not None:
             services.multimodal.start()
+        app.state.attachment_maintenance = services.attachment_maintenance
         if services.attachment_maintenance is not None:
             services.attachment_maintenance.start()
         app.state.readiness_checks = services.checks

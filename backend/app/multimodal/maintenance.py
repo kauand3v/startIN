@@ -52,6 +52,7 @@ from .attachments import (
     PURGE_INTERVAL_SECONDS,
     AttachmentFiles,
     PurgeReport,
+    attachment_tables,
     purge_attachments,
     record_purge,
 )
@@ -83,16 +84,19 @@ class AttachmentMaintenance:
         *,
         attachments_dir: str | Path,
         audit: AuditLog | None = None,
-        clock: Callable[[], datetime] = _now,
-        interval_seconds: float = PURGE_INTERVAL_SECONDS,
+        clock: Callable[[], datetime] | None = None,
+        interval_seconds: float | None = None,
     ):
         self.db = db
         #: ``ATTACHMENTS_DIR`` (see :func:`.reconciliation.attachments_dir_from_env`).
         self.attachments_dir = attachments_dir
         self.audit = audit
-        self._clock = clock
-        #: Time between two rounds while the backend runs (see :meth:`start`).
-        self.interval_seconds = interval_seconds
+        self._clock = _now if clock is None else clock
+        #: Time between two rounds while the backend runs (see :meth:`start`):
+        #: the service's purge interval unless given.
+        self.interval_seconds = (
+            PURGE_INTERVAL_SECONDS if interval_seconds is None else interval_seconds
+        )
         self._task: asyncio.Task[None] | None = None
         self._round: asyncio.Future[MaintenanceReport] | None = None
 
@@ -106,6 +110,8 @@ class AttachmentMaintenance:
 
     def _purge(self) -> PurgeReport | None:
         try:
+            if "attachments" not in attachment_tables(self.db):
+                return PurgeReport()  # attachments never enabled: nothing to check
             # AttachmentFiles refuses a relative ATTACHMENTS_DIR (ValueError):
             # built inside the try, like the reconciliation does.
             report = purge_attachments(

@@ -497,7 +497,7 @@ Three flags, each requiring the previous:
 |---|---|---|
 | `MULTIMODAL_ENABLED=true` | `media_consents`, `media_usage`, temp dir, `media_storage` readiness check. No route. | 7.0 |
 | `VOICE_ENABLED=true` | `/api/v1/audio/*` — `/notice`, `/consent`, `/transcriptions`, `/usage`. Transcript returned in response; not persisted, not logged, not cached. Guardian-checks text first (`422 transcript_rejected`). | 7.1 |
-| `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments. | 7.2a |
+| `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments, which keeps running (with the reconciliation of deleted conversations) when the flag is off. | 7.2a |
 | `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. | 7.2b |
 
 Limits: `MEDIA_MAX_ACTIVE`, `AUDIO_MAX_BYTES`, `AUDIO_MIN_SECONDS`,

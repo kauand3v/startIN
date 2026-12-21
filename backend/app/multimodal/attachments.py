@@ -643,7 +643,7 @@ def purge_attachments(
     not exist holds no file, so only rows are removed. Never raises for one
     entry; a database error is raised (what was committed stays done)."""
     report = PurgeReport()
-    tables = _tables(db)
+    tables = attachment_tables(db)
     if "attachments" not in tables:
         return report
     uses = "attachment_uses" in tables
@@ -692,7 +692,9 @@ def record_purge(audit: AuditLog | None, report: PurgeReport, *, actor: str) -> 
     )
 
 
-def _tables(db: SQLiteDatabase) -> set[str]:
+def attachment_tables(db: SQLiteDatabase) -> set[str]:
+    """Which of ``attachments`` and ``attachment_uses`` exist (read without
+    creating them)."""
     rows = db.query(
         "SELECT name FROM sqlite_master WHERE type = 'table' "
         "AND name IN ('attachments', 'attachment_uses')"

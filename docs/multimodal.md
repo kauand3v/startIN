@@ -63,6 +63,8 @@ Phase 7.2b adds (see "Images for models" below):
 | `app/orchestration/images.py` | `RunAttachment` (a run's reference to an image), the image loader interface and the texts the Planner, agents, Reviewer and conversation get |
 | `vision.py` | Reads a run's images from the attachment store; the image processing notice |
 | `app/api/image_runs.py` | The checks of a run given attachments, recording and auditing their use |
+| `reconciliation.py` | Removes the attachments only deleted conversations used, whatever the flags |
+| `maintenance.py` | While the attachment service is not built: that reconciliation and the purge of expired attachments, at startup and every hour |
 | `app/api/routes/vision.py` | `/api/v1/vision`: image processing notice and consent |
 
 A model of a provider without an adapter (anything but `openai/...` today)
@@ -266,9 +268,10 @@ Recording never raises.
 - **Audit.** New actions: `consent.accepted`, `consent.revoked`,
   `media.temp_swept` (7.0), `audio.transcribed`, `audio.rejected` (7.1),
   `attachment.uploaded`, `attachment.rejected`, `attachment.deleted`,
-  `attachment.expired` (7.2a), `attachment.used` (7.2b; `attachment.deleted`
-  also when a conversation is deleted), `attachment.reconciled` (the
-  startup reconciliation of deleted conversations).
+  `attachment.expired` (7.2a; the purge, whatever the flags, `failure` when
+  something was left for the next purge), `attachment.used` (7.2b;
+  `attachment.deleted` also when a conversation is deleted),
+  `attachment.reconciled` (the reconciliation of deleted conversations).
   Events never contain media, file names or transcribed text.
 - **Isolation.** Consent and usage are per tenant; workspaces are per
   request and private.
@@ -462,10 +465,10 @@ ATTACHMENTS_ENABLED=true
 
 With `ATTACHMENTS_ENABLED=false` (the default) the routes do not exist, no
 directory is created and the OpenAPI document is unchanged. Turning it off
-later leaves stored images and rows in place until they are deleted (no
-purge runs while it is off), except those of deleted conversations, which
-every startup removes (see "Turning the flags off: features versus
-cleanup" below).
+later turns off the features, not the cleanup: stored images still expire
+and are purged on their date (at startup and every hour), and those of
+deleted conversations are still removed (see "Turning the flags off:
+features versus cleanup" below).
 
 ### Endpoints
 
@@ -536,20 +539,28 @@ characters); it is never used as a path and never written to the audit log.
 
 - Each attachment expires `ATTACHMENTS_RETENTION_DAYS` (7) after upload.
   Expired attachments disappear from every read at once.
-- A purge runs at startup and then every hour: it deletes expired rows and
-  their files, and removes files under tenant directories that have no row
-  and are older than an hour (an upload interrupted between its two
-  writes, or a deletion whose file removal failed). It is audited as
-  `attachment.expired` (actor `system`, with the count).
+- A purge runs at startup and then every hour, whatever
+  `ATTACHMENTS_ENABLED` and `MULTIMODAL_ENABLED` say (see "Attachment
+  maintenance with the flags off" below): it deletes expired attachments
+  (file, row and uses) and removes files under tenant directories that have
+  no row and are older than an hour (an upload interrupted between its two
+  writes, or a deletion whose file removal failed). Expiry is each
+  attachment's own `expires_at`, set at upload: changing
+  `ATTACHMENTS_RETENTION_DAYS` later does not move it. An expired file goes
+  before its row; if it cannot be removed, the row stays and the next purge
+  tries again (`ERROR` log with the tenant, the id and the error code, never
+  a path). It is audited as `attachment.expired` (actor `system`, with the
+  count; `failure`, with `failed` or `skipped`, when something was left for
+  the next purge).
 - `DELETE /api/v1/attachments/{id}` deletes the row at once and then the
   file (the purge retries a file that could not be removed).
 - The SQLite backup (`python -m app.core.backup`) holds attachment rows
   (metadata), not images. A snapshot of the whole `/data` volume does hold
   the images: keep such snapshots no longer than the retention you promise.
 - Deleting a conversation deletes the attachments its runs were given
-  (7.2b, see "Images for models" below), at once while the flag is on, at
-  the next startup otherwise. Runs cannot be deleted, so there is no
-  cascade from runs.
+  (7.2b, see "Images for models" below), at once while the flag is on,
+  otherwise at the next maintenance round (within the hour) or startup.
+  Runs cannot be deleted, so there is no cascade from runs.
 
 ### Served images
 
@@ -718,9 +729,10 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
   deleted.
 - While `ATTACHMENTS_ENABLED` (or `MULTIMODAL_ENABLED`) is off the
   attachment store is not built, so deleting a conversation then deletes
-  the conversation only. Its attachments stay until the **next startup**,
-  whose reconciliation deletes them (see below). Restart the backend after
-  such deletions when the images must go at once.
+  the conversation only. Its attachments stay until the **next maintenance
+  round** (at most an hour later) or the next startup, whichever comes
+  first, whose reconciliation deletes them (see below). Restart the backend
+  after such deletions when the images must go at once.
 - Deleting an attachment, or its expiry, leaves the runs that used it
   holding a reference to nothing; resuming such a run answers `409`.
 - Nothing here deletes what a provider received: each provider's terms
@@ -732,7 +744,9 @@ Every startup of the backend (with `RUNS_API_ENABLED`, which opens the
 database), whatever `MULTIMODAL_ENABLED`, `ATTACHMENTS_ENABLED`,
 `IMAGE_INPUT_ENABLED` and `MEMORY_ENABLED` say, reconciles the attachment
 uses against the conversations, before it accepts requests
-(`app/multimodal/reconciliation.py`). The database is the source of truth:
+(`app/multimodal/reconciliation.py`). While the attachment service is not
+built, every hourly maintenance round reconciles again (see "Attachment
+maintenance with the flags off" below). The database is the source of truth:
 
 - A use (`attachment_uses`) is **stale** when it names a conversation that
   its tenant does not have. A conversation with that id that belongs to
@@ -746,20 +760,22 @@ uses against the conversations, before it accepts requests
 - A use by a run without a conversation does not keep an attachment of a
   deleted conversation (as with the flag on). Attachments no conversation
   ever used are never touched, and expiry is unchanged: expired
-  attachments are still the purge's job.
+  attachments are the purge's job (which, with the flags off, runs in the
+  same maintenance round, right after).
 
 Safeguards:
 
 - Each attachment is decided in one write transaction, which reads its
   uses again: a use recorded meanwhile by an existing conversation keeps
-  it. It runs before the backend accepts requests, so no run of this
-  process can be admitted during it (the backend is one process per SQLite
-  database).
+  it. At startup it runs before the backend accepts requests; the hourly
+  rounds run only while the attachment service is not built, when no run
+  can be given images, so no use can be recorded during them (the backend
+  is one process per SQLite database).
 - The file goes first, inside that transaction. If it cannot be removed,
-  the rows stay and the next startup tries again (`ERROR` log with the
-  tenant, the attachment id and the error code, never a path or image
-  data). If the database fails after the file went, the rows stay without
-  a file and the next startup deletes them.
+  the rows stay and the next startup or maintenance round tries again
+  (`ERROR` log with the tenant, the attachment id and the error code, never
+  a path or image data). If the database fails after the file went, the
+  rows stay without a file and the next one deletes them.
 - Files are removed only as `ATTACHMENTS_DIR/<tenant>/<id>`, relative to the
   directory's descriptor, without following links. The directory is
   checked first and never created or changed: one that must not be used (a
@@ -768,29 +784,84 @@ Safeguards:
   removed.
 - With nothing to reconcile it does nothing: no table and no directory is
   created. It never stops startup: a failure is logged and audited, and the
-  next startup tries again.
+  next startup or maintenance round tries again.
 
 Each attachment deleted is audited as `attachment.deleted` (actor `system`,
 `reason: conversation_reconciled`, `conversations`: the deleted
 conversation ids), and the round as `attachment.reconciled` (actor
 `system`, no tenant; details: `deleted`, `kept`, `uses_removed`,
 `failed`; outcome `failure` when something was left for the next
-startup).
+startup or maintenance round).
+
+### Attachment maintenance with the flags off
+
+While the attachment service is not built (`ATTACHMENTS_ENABLED` or
+`MULTIMODAL_ENABLED` off), the backend still enforces attachment retention
+(`app/multimodal/maintenance.py`). It runs a maintenance round at startup,
+before it accepts requests, and then one every hour while it runs:
+
+1. the reconciliation of deleted conversations above;
+2. the purge of expired attachments and stray files, with the same function
+   the attachment service uses while the flag is on
+   (`purge_attachments` in `app/multimodal/attachments.py`), so the same
+   expiry date (each attachment's own `expires_at`), the same stray rule
+   and the same safeguards apply whatever the flags.
+
+With the service built, nothing changes: the service purges at startup and
+every hour, deleting a conversation deletes its attachments at once, and
+the reconciliation runs at startup.
+
+What a round never does: it builds no attachment service, mounts no route
+(the attachment and vision routes stay absent, `404`, and out of the
+OpenAPI document), lets no run be given images (`422`), creates no table
+and no directory, and reads no image. It only deletes, and only what is
+expired, stray, or used only by deleted conversations: a live attachment
+is never touched, whoever uses it.
+
+Safeguards, as for the reconciliation:
+
+- The database is the source of truth. Without an `attachments` table
+  (attachments never enabled) a round does nothing. An expired attachment's
+  file goes first, then its row and its uses in one transaction; a file that
+  cannot be removed keeps its row for the next round. Uses that name an
+  attachment whose row is gone (a run admitted while its attachment was
+  being deleted or purged) are removed.
+- `ATTACHMENTS_DIR` is checked and never created or changed. One that must
+  not be used (a link, not a directory, a shared directory) stops the purge
+  and keeps every row (`attachment.expired`, `failure`, `skipped:
+  unsafe_root`); one that does not exist holds no file, so only rows are
+  removed. Files are removed only as `ATTACHMENTS_DIR/<tenant>/<id>` (or as
+  entries of a tenant directory, for strays), relative to the directory's
+  descriptor, without following links.
+- Every row is matched on its tenant: an attachment, a use or a stray file
+  of one tenant never keeps or removes another tenant's.
+- A round never raises and never stops the backend: a failure (database
+  locked, directory unusable, a relative `ATTACHMENTS_DIR`) is logged and
+  audited, and the next round tries again. Logs and audit events carry
+  counts, tenants, attachment ids and error codes, never image data, file
+  names or file paths.
+- Repeated rounds are idempotent: a round that finds nothing to do changes
+  nothing and records nothing.
+
+Limits: the rounds run only while the backend runs with `RUNS_API_ENABLED`
+(which opens the database); a backend stopped for days purges what expired
+meanwhile at its next startup. An image expires at most about an hour after
+its date (the interval of the rounds), as with the flag on.
 
 ### Turning the flags off: features versus cleanup
 
 Turning `ATTACHMENTS_ENABLED` off (and so `IMAGE_INPUT_ENABLED`, which
 needs it) turns off the **features**: the attachment and vision routes do
 not exist, nothing can be uploaded, read or given to a run, and the
-attachment service and its hourly purge are not built. It does not turn off
-the **cleanup** of deleted conversations: the startup reconciliation above
-still runs, and it enables nothing (no route, no upload, no read, no
-directory).
+attachment service is not built. It does not turn off the **cleanup**: the
+maintenance rounds above purge expired attachments and reconcile deleted
+conversations, at startup and every hour, and they enable nothing (no
+route, no upload, no read, no directory).
 
 | With the flag off | Still happens | Does not happen |
 | --- | --- | --- |
-| Deleting a conversation | Conversation and messages deleted at once; its attachments at the next startup | Attachments deleted at once |
-| Attachment expiry | Nothing reads attachments, expired or not | The hourly purge: expired attachments stay on disk until the flag is on again |
+| Deleting a conversation | Conversation and messages deleted at once; its attachments at the next maintenance round (within the hour) or startup | Attachments deleted at once |
+| Attachment expiry | Expired attachments and stray files purged at startup and every hour, as with the flag on | Nothing: nothing reads attachments, expired or not |
 | Uploads, reads, runs with images | Nothing | Everything: `404` (routes absent) or `422` for runs |
 
 ### Cost
