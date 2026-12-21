@@ -32,7 +32,7 @@ from app.core.logging import configure_logging
 from app.integrations.slack import SlackIntegration
 from app.knowledge import KnowledgeService
 from app.memory import ConversationStore
-from app.multimodal import MultimodalRuntime, install_error_handler
+from app.multimodal import AttachmentMaintenance, MultimodalRuntime, install_error_handler
 from app.observability.metrics import Metrics
 from app.observability.middleware import RequestContextMiddleware
 from app.observability.usage import UsageMeter
@@ -74,6 +74,10 @@ class Services:
     #: Present when MULTIMODAL_ENABLED is on (Phase 7.0 foundation; serves the
     #: audio routes of Phase 7.1 when VOICE_ENABLED is on too).
     multimodal: MultimodalRuntime | None = None
+    #: Present while the attachment service is not built (ATTACHMENTS_ENABLED
+    #: or MULTIMODAL_ENABLED off): the hourly cleanup of attachments, whatever
+    #: the flags (expiry and deleted conversations). Started with the app.
+    attachment_maintenance: AttachmentMaintenance | None = None
 
 
 ServicesFactory = Callable[[Settings], Services]
@@ -305,18 +309,25 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
                     "runs with attachments are refused (see VISION_MODELS)"
                 )
 
-    # Attachments that only deleted conversations used (a conversation deleted
-    # while ATTACHMENTS_ENABLED was off keeps them): removed at every startup,
-    # whatever the flags, before any request is accepted. Builds no attachment
-    # service and never stops startup.
-    reconcile_at_startup(
-        db,
-        files=multimodal.attachments.files
-        if multimodal is not None and multimodal.attachments is not None
-        else None,
-        attachments_dir=attachments_dir_from_env(attachments_dir),
-        audit=audit_log,
-    )
+    # Attachment cleanup, whatever the flags, before any request is accepted.
+    # Never stops startup, builds no attachment service, creates no table or
+    # directory. With the service built: the attachments that only deleted
+    # conversations used (a conversation deleted while ATTACHMENTS_ENABLED
+    # was off keeps them); the service purges expired ones itself. Without
+    # it: those and the expired attachments, now and then every hour.
+    attachment_maintenance = None
+    if multimodal is not None and multimodal.attachments is not None:
+        reconcile_at_startup(
+            db,
+            files=multimodal.attachments.files,
+            attachments_dir=attachments_dir_from_env(attachments_dir),
+            audit=audit_log,
+        )
+    else:
+        attachment_maintenance = AttachmentMaintenance(
+            db, attachments_dir=attachments_dir_from_env(attachments_dir), audit=audit_log
+        )
+        attachment_maintenance.run_once()
 
     slack = None
     if slack_client is not None and (slack_settings.events_enabled or notifier is not None):
@@ -345,6 +356,9 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             await knowledge_service.aclose()
         if multimodal is not None:
             await multimodal.aclose()
+        if attachment_maintenance is not None:
+            # Before the database closes: waits for a round in progress.
+            await attachment_maintenance.aclose()
         if tooling is not None:
             await tooling.aclose()
         if slack_client is not None:
@@ -398,6 +412,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         stop_accepting=stop_accepting,
         checks=checks,
         multimodal=multimodal,
+        attachment_maintenance=attachment_maintenance,
     )
 
 
@@ -452,6 +467,8 @@ def create_app(
         app.state.multimodal = services.multimodal
         if services.multimodal is not None:
             services.multimodal.start()
+        if services.attachment_maintenance is not None:
+            services.attachment_maintenance.start()
         app.state.readiness_checks = services.checks
         app.state.started = True
         try:

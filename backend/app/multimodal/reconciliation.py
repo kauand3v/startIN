@@ -1,12 +1,12 @@
-"""Attachments of deleted conversations, reconciled at startup.
+"""Attachments of deleted conversations, reconciled at startup (and every
+hour while the attachment service is not built).
 
 Deleting a conversation deletes the attachments its runs used, but only
 when the attachment service is built (``ATTACHMENTS_ENABLED``, see
 :mod:`app.api.routes.conversations`). A conversation deleted while that flag
 (or ``MULTIMODAL_ENABLED``) is off leaves behind its ``attachment_uses`` rows
 and the attachments, rows and files, that only it used. The purge does not
-remove them: it deletes expired attachments and stray files, and does not
-run while the flag is off.
+remove them: it deletes expired attachments and stray files only.
 
 :func:`reconcile_deleted_conversations` removes them. The database is the
 source of truth:
@@ -25,21 +25,26 @@ Each attachment is decided and deleted in one write transaction
 (``BEGIN IMMEDIATE``): its uses are read again inside it, so a use recorded
 meanwhile by an existing conversation keeps it. Its file is removed inside
 that transaction, before its rows are deleted. If the file cannot be removed
-the rows stay, so nothing is lost track of, and the next startup tries
-again. If the database fails after the file went, the rows stay without a
-file, and the next startup deletes them (a missing file counts as removed).
+the rows stay, so nothing is lost track of, and the next startup (or
+maintenance round) tries again. If the database fails after the file went,
+the rows stay without a file, and the next one deletes them (a missing file
+counts as removed).
 
 Files are removed only through :class:`.AttachmentFiles`: ``<root>/<tenant>/
 <32 hex>``, opened relative to the root's descriptor without following
 links. The root is checked first, without creating or changing it: a root
 that must not be used (a link, not a directory, a shared directory) stops
-the reconciliation and keeps every row for a later startup. A root that does
+the reconciliation and keeps every row for a later round. A root that does
 not exist holds no file, so only rows are removed.
 
 It runs at startup (:func:`reconcile_at_startup`, called by
 :func:`app.main.default_services`) before the backend accepts requests,
 whatever ``MULTIMODAL_ENABLED``, ``ATTACHMENTS_ENABLED`` and
-``MEMORY_ENABLED`` say. It builds no attachment service, so it enables no
+``MEMORY_ENABLED`` say, and, while the attachment service is not built (a
+conversation deleted then keeps its attachments), every hour with the purge
+of expired attachments (:class:`.maintenance.AttachmentMaintenance`). With
+the service built, deleting a conversation deletes its attachments at once,
+so startup is enough. It builds no attachment service, so it enables no
 route, upload or read, and it creates no table and no directory. Each
 attachment deleted is audited as ``attachment.deleted`` (actor ``system``,
 ``reason: conversation_reconciled``), and a round that changed or failed
@@ -93,7 +98,8 @@ class ReconciliationReport:
     #: Use rows removed: the stale uses of kept attachments, and every use
     #: of deleted ones.
     uses_removed: int = 0
-    #: Attachments left for the next startup (their file could not be removed).
+    #: Attachments left for the next startup or maintenance round (their file
+    #: could not be removed).
     failed: int = 0
     #: Why nothing was attempted (``"unsafe_root"``), if so.
     skipped: str | None = None
@@ -122,7 +128,8 @@ def reconcile_deleted_conversations(
     except ValueError as exc:
         logger.error(
             "attachments of deleted conversations were not removed, the attachment "
-            "directory must not be used (retried at the next startup): %s",
+            "directory must not be used (retried at the next startup or maintenance "
+            "round): %s",
             exc,
         )
         report.skipped = "unsafe_root"
@@ -158,13 +165,14 @@ def reconcile_at_startup(
     files: AttachmentFiles | None = None,
     audit: AuditLog | None = None,
 ) -> ReconciliationReport | None:
-    """Run :func:`reconcile_deleted_conversations` for the backend's startup.
+    """Run :func:`reconcile_deleted_conversations` for the backend's startup
+    (and for :class:`.maintenance.AttachmentMaintenance`'s rounds).
 
     ``files`` is the attachment service's (``ATTACHMENTS_ENABLED`` on);
     otherwise one is made for ``attachments_dir`` only if there is something
     to reconcile, and never prepared (no directory is created). Never raises:
     a failure is logged and audited, returns ``None``, and the backend starts
-    (the next startup tries again)."""
+    (the next startup or maintenance round tries again)."""
     try:
         if not _candidates(db, after=("", ""), limit=1):
             return ReconciliationReport()
@@ -174,7 +182,7 @@ def reconcile_at_startup(
     except Exception as exc:
         logger.error(
             "attachments of deleted conversations could not be reconciled, retried at "
-            "the next startup error=%s",
+            "the next startup or maintenance round error=%s",
             _error_name(exc),
         )
         if audit is not None:
@@ -253,10 +261,10 @@ def _reconcile_one(
         try:
             file_removed = files.delete(tenant_id, attachment_id)
         except (OSError, ValueError) as exc:
-            # Keep the rows: the next startup tries again.
+            # Keep the rows: the next startup (or maintenance round) tries again.
             logger.error(
                 "attachment of a deleted conversation not removed, kept for the next "
-                "startup tenant=%s attachment=%s error=%s",
+                "startup or maintenance round tenant=%s attachment=%s error=%s",
                 tenant_id,
                 attachment_id,
                 _error_name(exc),
