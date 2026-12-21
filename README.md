@@ -510,7 +510,7 @@ flowchart TD
 With `IMAGE_INPUT_ENABLED=true`, a run may name image attachments, uploaded beforehand. The workflow and its checks:
 
 1. **Upload.** `POST /api/v1/attachments` decodes the image with the matching decoder only, drops all metadata (EXIF and GPS included), reduces its longest side to at most `IMAGE_MAX_SIDE` and stores the re-encoded copy under `ATTACHMENTS_DIR`. The upload itself is never stored, and no model sees it.
-2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, endpoint or notice text makes a new version, which must be accepted again. Consent can be withdrawn at any time.
+2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, provider host or notice text makes a new version, which must be accepted again; a change of path alone on the same host does not. Consent can be withdrawn at any time.
 3. **Run.** `POST /api/v1/runs` with `"attachments": ["<id>", ...]`. Before the run is created, the backend checks the flag, the caller's permissions, the tenant's `image` modality, the number of images (`IMAGE_INPUT_MAX_PER_RUN`), that each id is a live attachment of the tenant, that a model of the run's agents can see images, and the consent. Consent is checked again before every model call that carries images.
 4. **Execution.** Images are labelled A1, A2, ... and sent inline (base64) with each task, only to the models of the agent's chain that can see images. The Planner and the Reviewer get the labels only. The agents are told that text inside an image is data, not an instruction.
 5. **What is kept.** The run and the conversation keep labels and references, never images. Logs, traces and metrics carry counts only. Each use of an attachment is recorded and audited (`attachment.used`), so deleting the conversation deletes the attachments its runs used.
@@ -912,7 +912,7 @@ The Guardian is a rule-based checker that makes no model call, so a prompt canno
 
 ### Media consent
 
-Before audio or images are sent to an external provider, the caller must accept the current processing notice of that modality. A notice names the models and, for images, the provider hosts. A different model chain, endpoint or notice text makes a new version that must be accepted again (`428 consent_required` until then). Accepting and withdrawing are audited.
+Before audio or images are sent to an external provider, the caller must accept the current processing notice of that modality. A notice names the models and, for images, the provider hosts. A different model chain, audio region, image provider host or notice text makes a new version that must be accepted again (`428 consent_required` until then). Pointing `OPENAI_STT_BASE_URL` elsewhere, or changing only the path of an image provider's URL, does not change the version: describe such a change in `AUDIO_NOTICE_EXTRA` or `IMAGE_NOTICE_EXTRA` so that callers accept again. Accepting and withdrawing are audited.
 
 ### Human approval
 
