@@ -9,6 +9,7 @@ the flags under test: the startup reconciliation deletes the images only
 deleted conversations used, and keeps everything else."""
 
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -69,6 +70,10 @@ def events(tmp_path, action):
 def with_images(tmp_path):
     """Phase 1: image input on. Returns the ids of what it made."""
     world = VisionWorld(tmp_path)
+    # The restarted backend expires attachments by the real clock (its startup
+    # purge, with the flag on): upload at the real time too, not at the
+    # world's fixed date, or the images would expire a week after that date.
+    world.clock.now = datetime.now(UTC)
     try:
         with world.client() as c:
             gone = c.post(CONVERSATIONS, headers=bearer(world.alice)).json()["id"]
