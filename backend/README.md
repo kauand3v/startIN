@@ -45,3 +45,522 @@ python -m venv .venv
 source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
 uvicorn app.main:app --reload --port 8000
+```
+
+Then open <http://localhost:8000/health> or the interactive docs at
+<http://localhost:8000/docs>.
+
+For the full stack (backend + Control Center + Qdrant + Redis + optional Ollama)
+use Docker Compose from `infrastructure/compose/` — see the top-level README.
+
+## Test and lint
+
+```bash
+pytest
+ruff check .
+ruff format --check .
+```
+
+Integration tests that need live services (Qdrant, Redis) run when their URLs
+are set — the CI runs them. No test calls a model provider, Slack, or a real
+connector: providers and HTTP are mocked, DNS is faked, Docker is replaced by
+a fake process, LLMs are scripted, and clocks are controllable.
+
+## Project layout
+
+| Path | Status | Responsibility |
+|---|---|---|
+| `app/main.py` | Functional | FastAPI app factory (`create_app`) and `app` instance. |
+| `app/api/` | Functional | Routers (`/health`, `/api/v1/runs`, `/audit`, `/usage`, `/conversations`, `/knowledge`, `/tools`, `/approvals`, `/integrations/slack`, `/metrics`, `/audio/*`, `/attachments/*`, `/vision/*` — the last three off by default). Auth, tenant and permission dependencies in `deps.py`. |
+| `app/core/` | Functional | Settings (env vars, `.env`), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness and shutdown (`lifecycle.py`), SQLite backups (`backup.py`). |
+| `app/core/llm/` | Functional | Model provider abstraction: base interface, Ollama / OpenAI / Anthropic / Google adapters with tool calling, model routes, fallback, circuit breakers (`circuit.py`), embeddings, pricing. |
+| `app/observability/` | Functional | Request middleware (request id, timing, log line), run traces, Prometheus metrics, token and cost ledger (`usage.py`). |
+| `app/agents/` | Functional | Agent interface, LLM specialists, Reviewer, Guardian (rule-based), Browser, registry. |
+| `app/orchestration/` | Functional | Planner, plan validation, orchestration engine, run and task state. |
+| `app/knowledge/` | Functional | PDF extraction (text layer only), chunking, Qdrant vector store, ingestion service, retrieval, citations. |
+| `app/memory/` | Functional | Conversation memory and task memory (runs) in SQLite. |
+| `app/tools/` | Functional | Tool registry, permissions, approval policy, executor, approvals, REST connectors, tools file, sandbox tool. |
+| `app/integrations/slack/` | Partial | Slack client, tools, mentions, approval buttons, request signature verification. |
+| `app/security/` | Functional | API keys, RBAC (4 fixed roles), tenant permissions, audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
+| `app/multimodal/` | In progress (Phase 7.0) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
+
+`tests/test_package_layout.py` keeps that layout in place.
+
+## Configuration
+
+Environment variables and `.env`. Every secret can also come from a file
+(`<NAME>_FILE`), which suits Docker/Kubernetes secrets; setting both is an
+error.
+
+### Core
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `ENVIRONMENT` | `development`, `test`, `production` | `development` |
+| `LOG_LEVEL` | Python log level | `INFO` |
+| `APP_NAME` | Title in OpenAPI docs | `KoreAI` |
+| `SERVICE_NAME` | `service` field of `/health` | `koreai-backend` |
+| `SHUTDOWN_GRACE_SECONDS` | Time given to in-flight runs and ingestion on shutdown | `20` |
+| `SQLITE_PATH` | SQLite file (documents, conversations, runs, keys, audit, approvals, usage) | `data/koreai.db` |
+
+### Feature switches (all off by default)
+
+| Variable | Mounts |
+|---|---|
+| `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
+| `MEMORY_ENABLED=true` | `/api/v1/conversations` (needs runs API) |
+| `KNOWLEDGE_ENABLED=true` | `/api/v1/knowledge/*` (needs runs API, Qdrant, an embedding model) |
+| `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals` (needs runs API, tools file) |
+| `METRICS_ENABLED=true` / `METRICS_TOKEN` | `GET /metrics` + bearer token |
+| `MULTIMODAL_ENABLED=true` | Phase 7.0 foundation (no route) |
+| `VOICE_ENABLED=true` | `/api/v1/audio/*` (needs `MULTIMODAL_ENABLED` + `STT_MODEL`) |
+| `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` (needs `MULTIMODAL_ENABLED`) |
+| `IMAGE_INPUT_ENABLED=true` | `attachments` on `POST /runs`, `/api/v1/vision/*` (needs `ATTACHMENTS_ENABLED`) |
+| `SANDBOX_ENABLED` (default `true`) | Offer `sandbox.run_python` (still needs a grant) |
+
+### Authentication
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `AUTH_MODE` | `shared_key` (dev; refused in production) or `api_keys` (per-tenant keys with roles) | `shared_key` |
+| `RUNS_API_KEY` | Shared `X-API-Key`, ≥32 chars (only `shared_key`) | none |
+| `TENANT_PERMISSIONS_PATH` | JSON file: per-tenant agent/tool/modality narrowing | none (all allowed) |
+| `SLACK_TENANT_ID` | Tenant the Slack workspace belongs to | none |
+
+### Models
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `DEFAULT_MODEL` | Primary model, `<provider>/<model>` | `ollama/llama3.1` |
+| `FALLBACK_MODEL` | Comma-separated fallbacks | none |
+| `MODEL_ROUTES` | Per-route chains (JSON) — `planner`, `reviewer`, `researcher`, `analyst`, `developer`, `creative`, `browser` | none |
+| `OLLAMA_BASE_URL` | Ollama server | `http://localhost:11434` |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Enable each hosted provider | none |
+| `LLM_TIMEOUT_SECONDS` | Per-request timeout | `60` |
+| `LLM_CIRCUIT_FAILURES` / `LLM_CIRCUIT_COOLDOWN_SECONDS` | Breaker threshold / cooldown | `5` / `30` |
+| `LLM_PRICES` / `LLM_PRICE_CURRENCY` | Cost table per M tokens + currency | none / `USD` |
+| `EMBEDDING_MODEL` | `<provider>/<model>` | `ollama/nomic-embed-text` |
+
+### Cache
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `CACHE_BACKEND` | `none`, `memory`, `redis` | `none` |
+| `REDIS_URL` | Required with `redis` | none |
+| `CACHE_KEY_PREFIX` / `CACHE_TIMEOUT_SECONDS` / `CACHE_MEMORY_MAX_ENTRIES` | Prefix / max time per op / memory size | `koreai` / `0.5` / `10000` |
+| `LLM_CACHE_TTL_SECONDS` / `EMBEDDING_CACHE_TTL_SECONDS` | Chat cache TTL (0 = off) / embedding TTL | `0` / `604800` |
+
+### Agent runtime & orchestration
+
+`MAX_PARALLEL_AGENTS=5`, `MAX_PLAN_TASKS=8`, `AGENT_TASK_TIMEOUT_SECONDS=120`,
+`AGENT_TASK_RETRIES=1`, `AGENT_TASK_RETRY_BACKOFF_SECONDS=2`,
+`REVIEW_RESULTS=true`, `RUN_TIMEOUT_SECONDS=600`, `RUN_MAX_TOKENS=none`,
+`RUNS_API_MAX_ACTIVE=10`, `RUNS_MAX_ACTIVE_PER_TENANT=none`,
+`TRACE_MAX_SPANS=500`.
+
+### Guardian
+
+`GUARDIAN_MAX_OBJECTIVE_CHARS=20000`, `GUARDIAN_BLOCKED_PATTERNS=none`,
+`GUARDIAN_DETECT_SECRETS=true`.
+
+### Browser agent
+
+`BROWSER_ALLOWED_DOMAINS` (empty = off), `BROWSER_MAX_PAGES=3`,
+`BROWSER_MAX_BYTES=1000000`, `BROWSER_MAX_CHARS_PER_PAGE=20000`,
+`BROWSER_TIMEOUT_SECONDS=15`.
+
+### Knowledge
+
+`QDRANT_URL=http://localhost:6333`, `QDRANT_API_KEY=none`,
+`QDRANT_COLLECTION=koreai_chunks`, `QDRANT_TIMEOUT_SECONDS=10`,
+`EMBEDDING_BATCH_SIZE=32`, `KNOWLEDGE_CHUNK_SIZE=1000`,
+`KNOWLEDGE_CHUNK_OVERLAP=150`, `KNOWLEDGE_MAX_UPLOAD_BYTES=20971520`,
+`KNOWLEDGE_MAX_PAGES=500`, `KNOWLEDGE_MAX_CHUNKS=5000`,
+`KNOWLEDGE_MAX_ACTIVE_INGESTIONS=2`, `KNOWLEDGE_TOP_K=5`,
+`KNOWLEDGE_MIN_SCORE=none`.
+
+### Memory
+
+`MEMORY_HISTORY_MESSAGES=10`, `MEMORY_HISTORY_MAX_CHARS=12000`.
+
+### Tools, sandbox, approvals
+
+`TOOLS_CONFIG_PATH=tools.json`, `TOOL_TIMEOUT_SECONDS=30`,
+`TOOL_MAX_CALLS_PER_TASK=5`, `TOOL_MAX_RESULT_CHARS=8000`,
+`TOOL_APPROVAL_TTL_SECONDS=86400`, `SANDBOX_RUNTIME=runsc`,
+`SANDBOX_IMAGE=python:3.12-slim`, `SANDBOX_TIMEOUT_SECONDS=10`,
+`SANDBOX_MEMORY_MB=256`, `SANDBOX_CPUS=1`, `SANDBOX_PIDS_LIMIT=64`,
+`SANDBOX_MAX_CODE_CHARS=20000`, `SANDBOX_MAX_OUTPUT_CHARS=8000`,
+`SANDBOX_MAX_CONCURRENT=2`.
+
+### Slack
+
+`SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET`, `SLACK_ALLOWED_CHANNELS`,
+`SLACK_EVENTS_ENABLED=false`, `SLACK_TENANT_ID`, `SLACK_APPROVALS_CHANNEL`,
+`SLACK_APPROVER_IDS`, `SLACK_TIMEOUT_SECONDS=10`.
+
+### Multimodal (Phase 7)
+
+See the `Multimodal foundation` section below and `docs/multimodal.md`.
+Everything here is off by default.
+
+## Model provider abstraction (`app/core/llm/`)
+
+- `LLMProvider` interface (`chat(request, model)`). Adapters translate the
+  neutral `ChatRequest` / `ChatResponse` types and raise `ProviderError`
+  subclasses, never raw HTTP errors.
+- Adapters: `OllamaProvider` (always registered), `OpenAIProvider` (with
+  `OPENAI_API_KEY`), `AnthropicProvider` (with `ANTHROPIC_API_KEY`),
+  `GoogleProvider` (with `GOOGLE_API_KEY`).
+- `ModelRouter` picks the requested model, or the route's chain, or
+  `DEFAULT_MODEL`, then tries fallbacks in order. Outages, timeouts, 5xx,
+  429, auth errors and empty answers move to the next model; invalid
+  requests and refusals are raised without fallback. Tokens of empty or
+  refused answers are still counted.
+- Every call logs provider/model/latency/tokens. `RUN_MAX_TOKENS` caps the
+  run. Cost is tracked in `llm_usage` when `LLM_PRICES` is set. No
+  built-in prices.
+- Tool calling: `ChatRequest.tools` (JSON-Schema `ToolDefinition`s) and
+  `ChatResponse.tool_calls`. Each adapter translates to its API. Arguments
+  that are not a JSON object are kept as `invalid_arguments`.
+- Embeddings: `OllamaProvider` (`/api/embed`) and `OpenAIProvider`
+  (`/embeddings`). **No fallback between embedding models** on purpose:
+  vectors from two models are not comparable.
+
+## Agent runtime (`app/agents/`, `app/orchestration/`)
+
+What a run does:
+
+1. **Plan** — with `agent=`, one-task plan; otherwise Planner returns a JSON
+   plan (`id`, `agent`, `instruction`, `depends_on`), validated (known
+   agents, unique ids, no circular deps, ≤ `MAX_PLAN_TASKS`). Invalid plans
+   are retried once with the error.
+2. **Dispatch** — a task starts when its deps succeed and receives their
+   outputs as data. Concurrent up to `MAX_PARALLEL_AGENTS`, bounded by
+   `AGENT_TASK_TIMEOUT_SECONDS`.
+3. **Aggregate** — leaf task outputs form the result.
+4. **Review** — Reviewer checks the result against the objective
+   (`{approved, summary, issues}`). A rejected result still completes.
+
+Runs are kept in memory (lost on restart) unless `MEMORY_ENABLED=true`, in
+which case they are persisted to SQLite (task memory).
+
+### Guardian
+
+Rule-based (no LLM call). Refuses objectives over the char limit or matching
+`GUARDIAN_BLOCKED_PATTERNS`, before any model call. Drops task outputs, tool
+arguments, tool results and cited passages containing credentials (private
+keys, AWS, GitHub, OpenAI, Anthropic, Slack, Google) or blocked patterns.
+Findings name the rule, never the text.
+
+### Browser agent
+
+Registered only with `BROWSER_ALLOWED_DOMAINS`. Every request checked: HTTP/S
+on default ports, host allowlist, all resolved addresses public (no loopback
+/ private / link-local / metadata), ≤ 3 redirects each re-checked,
+`text/html` or `text/plain`, body capped. No JS rendering. Known gap: DNS
+rebinding not prevented; the allowlist is the control.
+
+### HTTP access (`/api/v1/runs`)
+
+Off by default. Every run spends tokens. With `RUNS_API_ENABLED=true` and a
+key (`X-API-Key`), `POST /api/v1/runs` returns `202` with the run; clients
+poll until `completed`/`failed`/`cancelled`. Cancel and resume available.
+`GET /api/v1/runs/{id}/trace` returns the trace. With `X-Tenant-ID` in
+`shared_key` mode the run acts for that tenant; in `api_keys` mode the
+tenant comes from the key.
+
+Known limits: specialists never execute code (only through granted tools);
+Researcher is the only agent that searches documents; no streaming; tasks
+are retried only after provider outages/rate limits, never after a tool
+call or approval request.
+
+## Knowledge and memory (`app/knowledge/`, `app/memory/`)
+
+Off by default. Requires Qdrant + an embedding model.
+Every request names a tenant in `X-Tenant-ID` (1–64 chars: letters, digits,
+`_`, `.`, `-`). Another tenant's data answers `404`.
+
+- **`POST /api/v1/knowledge/documents?filename=...`** — PDF, background
+  ingestion (extract → chunk → embed → Qdrant → `ready`). Password-protected
+  PDFs and scans (no text layer) fail with a reason. OCR not implemented.
+- **Chunking** never spans two pages, so every citation has one page.
+- **`POST /api/v1/knowledge/search`** — returns `{chunk_id, document_id,
+  filename, page, text, score}`.
+- **RAG and citations** — the Researcher (`KnowledgeAgent`) must cite
+  passages as `[S1]`, `[S2]`… The tenant comes from the run, never from
+  the plan. Labels are moved to run-wide numbering when a task finishes.
+  The Reviewer receives cited passages and checks cited claims against them.
+- **Conversation memory** — with `MEMORY_ENABLED=true` and a
+  `conversation_id`, last `MEMORY_HISTORY_MESSAGES` messages are given to
+  Planner and agents (within `MEMORY_HISTORY_MAX_CHARS`, labels removed).
+- **Task memory** — every run persisted to SQLite on start/finish; survives
+  restarts; a run active when the process stopped is marked failed and can
+  be resumed.
+
+Known limits: PDF only (no OCR); PDF parsing runs in-process (not in the
+sandbox); no retention policy; Graph RAG and episodic memory not implemented;
+PostgreSQL persistence planned for larger deployments.
+
+## Tools and integrations (`app/tools/`, `app/integrations/`)
+
+Off by default. `TOOLS_ENABLED=true` enables `/api/v1/tools` and
+`/api/v1/approvals` and lets agents act on external systems — grant only
+what each agent needs.
+
+### How a tool call runs
+
+Agent granted tools runs a bounded loop: model requests calls, each goes
+through `ToolExecutor`, results go back to the model, bounded by
+`TOOL_MAX_CALLS_PER_TASK`. Executor:
+1. Resolves tool among those **granted to that agent** (deny by default).
+2. Validates arguments against the tool's JSON Schema.
+3. Guardian checks arguments (credential/pattern).
+4. If the call needs approval, stores an approval request and tells the
+   model `pending_approval` without running it.
+5. Otherwise runs within `TOOL_TIMEOUT_SECONDS`.
+6. Guardian checks result/error; result capped at `TOOL_MAX_RESULT_CHARS`.
+
+Each task records `tasks[].tool_calls` — tool, args, status
+(`executed`/`failed`/`denied`/`pending_approval`), result or error, approval
+id. `run.approval_requests` lists approvals the run asked for.
+
+### Tools file (`TOOLS_CONFIG_PATH`)
+
+JSON with `connectors`, `permissions` (agent → `<connector>.<op>` or
+`<connector>.*`), `requires_approval` overrides. No secrets in the file;
+connectors name an env var (`secret_env`). Backend refuses to start on
+invalid file, missing credential, or grant naming nothing that exists.
+
+### REST connectors
+
+`base_url`, optional `auth` (`bearer` or `header`), static `headers`,
+`timeout_seconds`, `max_response_bytes`, `operations`. Each operation is one
+tool with a fixed method/path; path params percent-encoded, `.`/`..`
+refused; host must resolve to public addresses unless
+`allow_private_network`; credentials only over HTTPS unless
+`allow_insecure_http`; no redirects. No vendor-specific connectors.
+
+### Approvals (`/api/v1/approvals`)
+
+Held calls become approval requests (SQLite `tool_approvals`). **The run
+does not wait** — it finishes and reports the pending action, so it never
+holds agent slots. `POST /approvals/{id}/approve` runs the stored call once
+(compare-and-set on status); `reject` closes it. Requests expire after
+`TOOL_APPROVAL_TTL_SECONDS`. `decided_by` records `key:<id>` (api_keys
+mode), `shared-key` (shared mode), or `slack:<user id>`.
+
+### Slack
+
+Setup + manifest: `integrations/slack/`. Tools: `slack.post_message`
+(write, approval by default), `slack.read_messages` (read). Mentions
+(`SLACK_EVENTS_ENABLED`) start runs for `SLACK_TENANT_ID` and post the result
+in the thread. Approval buttons in `SLACK_APPROVALS_CHANNEL` — only
+`SLACK_APPROVER_IDS` may press. Every inbound request verified by signature
+(≤ 5 min old). Known limits: per-agent permissions only (no per-tenant tool
+grants yet); approving does not resume the run that asked; threads are not
+mapped to conversations.
+
+## Security and observability (`app/security/`, `app/observability/`)
+
+Everything below is on whenever the runs API is on, except API keys
+(opt-in) and metrics (opt-in).
+
+### Authentication and tenants
+
+- `shared_key` (default): one key; caller names tenant in `X-Tenant-ID`.
+  **Refused at startup with `ENVIRONMENT=production`.**
+- `api_keys`: per-tenant keys, `kai_<id>_<secret>`; only SHA-256 stored.
+  Can expire and be revoked. Tenant comes from the key; `X-Tenant-ID`
+  naming another tenant returns `403`.
+
+Keys are managed with `python -m app.security keys create|list|revoke`.
+
+### Roles (fixed four)
+
+`viewer` → `member` (default) → `approver` → `admin`. Every route declares
+its permission; `tests/test_rbac_api.py` enforces that.
+
+### Tenant permissions
+
+Optional `TENANT_PERMISSIONS_PATH`: narrows agents, tools and modalities per
+tenant. Never widens. Backend refuses to start on invalid file.
+
+### Tenant isolation
+
+Every route acts for the principal's tenant. Tools may belong to a tenant
+(`Tool.tenant_id`). `RUNS_MAX_ACTIVE_PER_TENANT` prevents one tenant from
+consuming every slot.
+
+### Execution boundaries
+
+`RUN_TIMEOUT_SECONDS`, `RUN_MAX_TOKENS` (checked after planning and after
+each task). Each limit hit is logged, counted and audited
+(`run.limit_exceeded`).
+
+### Failure recovery
+
+- **Task retries** after provider outage/rate limit only (never after a
+  tool call or approval request, so an action is never repeated). Bounded by
+  `AGENT_TASK_RETRIES` + backoff.
+- **Cancel** — `POST /runs/{id}/cancel`. Audited. `409` once finished.
+- **Resume** — `POST /runs/{id}/resume`. Starts a new run reusing succeeded
+  tasks. Audited. `409` for completed/in-progress/no-plan runs.
+
+### Token and cost tracking
+
+Every model call is recorded (`llm_usage`) with tenant, run, task, provider,
+model, tokens and cost (from `LLM_PRICES`; no built-in prices). `GET
+/api/v1/usage?group_by=model|day|run` (`usage:read`) aggregates per tenant.
+
+### Audit log
+
+Append-only, in SQLite (`audit_events`) and JSON lines on `koreai.audit`
+logger. Actions: `auth.failed`, `access.denied`, `run.created`,
+`run.cancelled`, `run.resumed`, `run.limit_exceeded`, `tool.called`,
+`approval.approved`, `approval.rejected`, `document.*`, `conversation.*`,
+`api_key.*`, `consent.*`, `media.*`, `audio.*`, `attachment.*`.
+Each event: time, tenant, actor, outcome, target, request id, details.
+**Never** stores objectives, tool args/results, or document text.
+
+### Traces and metrics
+
+- Every request gets `X-Request-ID` and `X-Process-Time-Ms`.
+- Every run records spans: planning, tasks, LLM calls (provider/model/attempt
+  /fallback/tokens), tool calls, document searches, review. Bounded by
+  `TRACE_MAX_SPANS`.
+- `GET /metrics` (bearer `METRICS_TOKEN`): HTTP, runs, tasks, LLM calls
+  /tokens/latency, tool calls, auth failures, Guardian blocks, limits hit,
+  retries, cost, circuit breakers, cache ops. Labels never carry tenant ids,
+  run ids or user input.
+
+### Secrets
+
+`<NAME>` or `<NAME>_FILE` (both = error; files > 64 KiB refused). Known
+secrets and credential-looking values are redacted from logs, including
+exception text. Tools file refused if it contains a credential.
+
+### Isolated code execution (`sandbox.run_python`)
+
+Runs Python in a fresh container per call, `docker run` under gVisor
+(`SANDBOX_RUNTIME=runsc`): no network, read-only rootfs with small
+`/tmp`, unprivileged user, all capabilities dropped, `no-new-privileges`,
+memory/CPU/PID limits, time limit, capped code/output. Image never pulled
+implicitly. Needs `docker` CLI + gVisor on the host; **not available inside
+the Compose backend container**. An agent can use it only with an explicit
+grant.
+
+## Enterprise infrastructure (Phase 6)
+
+### Model routes and fallback
+
+`MODEL_ROUTES` gives an agent its own chain (JSON route → model or list).
+Routes: `planner`, `reviewer`, `researcher`, `analyst`, `developer`,
+`creative`, `browser`. Unknown route or unconfigured provider **stops
+startup**.
+
+Circuit breaker per model. After `LLM_CIRCUIT_FAILURES` consecutive failures
+(that would move to the next model — outages, timeouts, 5xx, 429, auth
+errors, empty answers) the circuit opens for
+`LLM_CIRCUIT_COOLDOWN_SECONDS`; then one call at a time tests it (half
+open). Invalid requests, refusals, cancelled calls do not count. Breakers
+live in the process.
+
+### Cache
+
+`CACHE_BACKEND=none|memory|redis`. Keys are SHA-256 of tenant + entry kind +
+whole request. Chat cache only when `LLM_CACHE_TTL_SECONDS > 0`. **Never
+cached:** answers with tool calls, empty answers, token-limited answers,
+Guardian-blocked answers, invalid plan/review. Cache hit = no model call,
+no usage/cost. Cache error or > `CACHE_TIMEOUT_SECONDS` counts as a miss and
+never fails a request.
+
+### Readiness and graceful shutdown
+
+`GET /ready`: `ready` (200), `degraded` (200, optional check failed),
+`not_ready` (503, database failed), `starting`/`draining` (503). On SIGTERM:
+`/ready` returns `draining`, new runs refused `503`, in-flight runs and
+ingestion get `SHUTDOWN_GRACE_SECONDS` to finish; leftovers are cancelled
+and marked failed at next start (resumable).
+
+### Backups
+
+`python -m app.core.backup <path>` — online SQLite backup, verified with
+`PRAGMA integrity_check`, published only after verification, never
+overwriting an existing file.
+
+## Multimodal foundation (Phase 7, off by default)
+
+Three flags, each requiring the previous:
+
+| Flag | Feature | Phases |
+|---|---|---|
+| `MULTIMODAL_ENABLED=true` | `media_consents`, `media_usage`, temp dir, `media_storage` readiness check. No route. | 7.0 |
+| `VOICE_ENABLED=true` | `/api/v1/audio/*` — `/notice`, `/consent`, `/transcriptions`, `/usage`. Transcript returned in response; not persisted, not logged, not cached. Guardian-checks text first (`422 transcript_rejected`). | 7.1 |
+| `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments. | 7.2a |
+| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. | 7.2b |
+
+Limits: `MEDIA_MAX_ACTIVE`, `AUDIO_MAX_BYTES`, `AUDIO_MIN_SECONDS`,
+`AUDIO_MAX_SECONDS`, `AUDIO_FORMATS`, `STT_MODEL`,
+`STT_FALLBACK_MODELS`, `IMAGE_MAX_BYTES`, `IMAGE_MAX_PIXELS`,
+`IMAGE_MAX_SIDE`, `IMAGE_FORMATS`, `ATTACHMENTS_RETENTION_DAYS`,
+`ATTACHMENTS_MAX_PER_TENANT`, `IMAGE_INPUT_MAX_PER_RUN`. See
+`docs/multimodal.md` for full detail and error codes.
+
+## Health and readiness
+
+`GET /health` — liveness only (process is up). Does not check Qdrant or
+providers.
+
+`GET /ready` — ready-to-serve; runs every check with a 2 s limit, never
+shows error details.
+
+```json
+{"status": "ok",  "service": "koreai-backend", "version": "0.1.0", "environment": "development", "timestamp": "..."}
+{"status": "ready", "checks": {"database": "ok", "cache": "ok", "vector_store": "ok"}, "timestamp": "..."}
+```
+
+## Known limits
+
+- **Single process per database.** Run state, cancellation, recovery,
+  circuit breakers and metrics live in one process. Horizontal scaling
+  needs PostgreSQL persistence (planned).
+- **SQLite as the system of record.** Suitable for one writer process and
+  moderate load. Postgres is in the dev Compose stack but not used.
+- **Polling, not streaming.** No `/stream`, no WebSocket.
+- **Approvals do not resume runs.** The run finishes, telling the user the
+  action awaits approval; approving executes the stored call once. The
+  originating run does not continue.
+- **Runs cannot be deleted through the API.** No retention policy.
+- **Knowledge:** PDF only, text layer only, no OCR, no other formats.
+  Changing to a different embedding model with different vector size
+  requires a new `QDRANT_COLLECTION`.
+- **Browser agent:** no JS rendering, no DNS-rebinding protection.
+- **Connectors:** generic REST only. No vendor-specific or database tools.
+- **Sandbox:** needs Docker + gVisor on the host; not inside the Compose
+  backend container.
+- **Identity:** four fixed roles; no user accounts, no SSO, no HTTP key
+  management, Slack users not mapped to roles.
+- **Cost:** tracked, not capped. No built-in prices.
+- **Prompt injection:** mitigated by prompting and Guardian rules, not
+  eliminated.
+- **Release:** workflow exists, no tag has been pushed.
+- **Control Center:** shows backend health only; `/dashboard` is a
+  simulated prototype.
+- **Monitoring:** Prometheus metrics are exposed; no dashboards, no alert
+  rules, no OpenTelemetry trace export.
+- **Sizing:** no capacity or performance benchmarks published.
+- **Deployment target:** single-host Docker Compose only. No K8s manifests.
+
+## Further documentation
+
+| Document | Contents |
+|---|---|
+| `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
+| `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
+| `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
+| `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |
+| `../integrations/slack/README.md` | Slack app setup and security notes. |
+| `../prototypes/README.md` | Earlier prototypes kept for reference. |
+```
+
