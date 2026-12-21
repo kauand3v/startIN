@@ -1444,17 +1444,17 @@ flowchart LR
 
 ### Current verified status
 
-Checked on 21 December 2026 for this revision of the README, on top of `main` at commit `d905b18`. CI on the pull request that carries this revision is the authoritative check for the revision itself.
+Checked on 21 December 2026 for this revision of the README, on top of `main` at commit `c90676e`. CI on the pull request that carries this revision is the authoritative check for the revision itself.
 
 | Check | Result |
 |---|---|
-| GitHub Actions CI on `main` | Passing: run on `d905b18`, all four jobs (backend on Python 3.11 and 3.12, frontend, Docker) |
+| GitHub Actions CI on `main` | Passing: run on `c90676e`, all four jobs (backend on Python 3.11 and 3.12, frontend, Docker) |
 | Backend test suite (local run, Python 3.11 and 3.12, with live Qdrant and Redis) | 1,466 passed on each version, none skipped |
 | Backend lint and format (Ruff) | Clean |
 | Type check (mypy, local run; not part of CI) | 55 errors in 16 files of `app/`, all already present on `main`. Not a gate yet. |
 | Compose files (`config --quiet`, as CI runs it) | Both valid |
 | Development and production smoke tests (local runs) | Passed. The production smoke test passed 3 of 3 runs, including the restore sequence of the runbook. |
-| Frontend lint, typecheck, tests | Frontend unchanged since `a9eba02`, where they were clean, clean and 26 of 26 locally. Passing in CI on `d905b18`. |
+| Frontend lint, typecheck, tests | Frontend code unchanged since `a9eba02`, where they were clean, clean and 26 of 26 locally. Passing in CI on `c90676e`. |
 
 Automated checks do not show that startIN is production ready. No release has been tagged, no production deployment is documented, and the multimodal features have not run against real model providers in these checks.
 
