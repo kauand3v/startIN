@@ -1,6 +1,6 @@
 # KoreAI backend
 
-FastAPI application and Python core for KoreAI (pre-alpha: Phase 1 — Foundation, Phase 2 — Agent Runtime, Phase 3 — Knowledge and Memory, Phase 4 — Tools and Integrations, Phase 5 — Security and Observability and Phase 6 — Enterprise Infrastructure).
+FastAPI application and Python core for startIN, named KoreAI in the code (pre-alpha: Phase 1 — Foundation, Phase 2 — Agent Runtime, Phase 3 — Knowledge and Memory, Phase 4 — Tools and Integrations, Phase 5 — Security and Observability and Phase 6 — Enterprise Infrastructure are complete; Phase 7 — Multimodal has delivered stages 7.0 to 7.2b, each off by default).
 
 ## Run locally
 
@@ -27,7 +27,7 @@ ruff format --check .
 | Path | Status |
 | --- | --- |
 | `app/main.py` | FastAPI app factory (`create_app`) and `app` instance. |
-| `app/api/` | Routers: `GET /health`; `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/conversations`, `/api/v1/knowledge`, `/api/v1/tools`, `/api/v1/approvals`, `/api/v1/integrations/slack` and `GET /metrics` when enabled. Authentication, tenant and permission dependencies in `deps.py`. |
+| `app/api/` | Routers: `GET /health`; `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/conversations`, `/api/v1/knowledge`, `/api/v1/tools`, `/api/v1/approvals`, `/api/v1/integrations/slack`, `/api/v1/audio`, `/api/v1/attachments`, `/api/v1/vision` and `GET /metrics` when enabled. Checks on runs given images in `image_runs.py`. Authentication, tenant and permission dependencies in `deps.py`. |
 | `app/core/` | Settings (env vars, `.env`), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness checks and shutdown errors (`lifecycle.py`), SQLite backups (`backup.py`). |
 | `app/core/llm/` | Model provider abstraction: base interface, Ollama, OpenAI, Anthropic and Google adapters (with tool calling), model selection, routes and fallback, circuit breakers (`circuit.py`), embeddings, model prices (`pricing.py`). |
 | `app/observability/` | Request middleware (request id, timing, log line), run traces, Prometheus metrics, token and cost ledger (`usage.py`). |
@@ -38,7 +38,7 @@ ruff format --check .
 | `app/tools/` | Tool registry, permissions, approval policy, executor, approvals, REST connectors, tools file. |
 | `app/integrations/slack/` | Slack client, Slack tools, mentions as an entry point, approval buttons, request signatures. |
 | `app/security/` | API keys and authentication, roles (`rbac.py`), tenant permissions (`tenants.py`), audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
-| `app/multimodal/` | Phase 7.0 foundation, off by default: media formats and validation, error codes, temporary media storage, speech-to-text interface, consent records, media usage, runtime. No route yet. |
+| `app/multimodal/` | Phase 7, off by default: media formats and validation, error codes, temporary media storage, speech-to-text interface and OpenAI adapter, consent records, media usage, runtime (7.0, 7.1); image sanitisation and attachments (7.2a); the image loader and notice for runs (7.2b); startup reconciliation of attachments of deleted conversations. Routes in `app/api/routes/audio.py`, `attachments.py` and `vision.py`. |
 
 `tests/test_package_layout.py` keeps that layout in place.
 
@@ -1121,7 +1121,7 @@ once, each with a 2 second limit, and never shows error details.
 | Status | HTTP | When |
 | --- | --- | --- |
 | `ready` | 200 | Every check passed |
-| `degraded` | 200 | An optional check (`cache`, `vector_store`) failed |
+| `degraded` | 200 | An optional check (`cache`, `vector_store`, `media_storage`) failed |
 | `not_ready` | 503 | The `database` check (a read of the SQLite schema) failed |
 | `starting` / `draining` | 503 | Before startup completes / during shutdown |
 
