@@ -267,7 +267,8 @@ Recording never raises.
   `media.temp_swept` (7.0), `audio.transcribed`, `audio.rejected` (7.1),
   `attachment.uploaded`, `attachment.rejected`, `attachment.deleted`,
   `attachment.expired` (7.2a), `attachment.used` (7.2b; `attachment.deleted`
-  also when a conversation is deleted).
+  also when a conversation is deleted), `attachment.reconciled` (the
+  startup reconciliation of deleted conversations).
   Events never contain media, file names or transcribed text.
 - **Isolation.** Consent and usage are per tenant; workspaces are per
   request and private.
@@ -462,7 +463,9 @@ ATTACHMENTS_ENABLED=true
 With `ATTACHMENTS_ENABLED=false` (the default) the routes do not exist, no
 directory is created and the OpenAPI document is unchanged. Turning it off
 later leaves stored images and rows in place until they are deleted (no
-purge runs while it is off).
+purge runs while it is off), except those of deleted conversations, which
+every startup removes (see "Turning the flags off: features versus
+cleanup" below).
 
 ### Endpoints
 
@@ -544,8 +547,9 @@ characters); it is never used as a path and never written to the audit log.
   (metadata), not images. A snapshot of the whole `/data` volume does hold
   the images: keep such snapshots no longer than the retention you promise.
 - Deleting a conversation deletes the attachments its runs were given
-  (7.2b, see "Images for models" below). Runs cannot be deleted, so there
-  is no cascade from runs.
+  (7.2b, see "Images for models" below), at once while the flag is on, at
+  the next startup otherwise. Runs cannot be deleted, so there is no
+  cascade from runs.
 
 ### Served images
 
@@ -711,15 +715,83 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
   deleted: if that fails, the conversation is kept and the request answers
   `503 attachment_storage_unavailable`, so deleting it again deletes both. An
   attachment used in several conversations goes with the first one
-  deleted. While `ATTACHMENTS_ENABLED` is off the attachment store is not
-  built, so deleting a conversation then leaves its attachments in place
-  (they cannot be read while it is off, and are deleted at expiry once it
-  is on again, like every attachment while the flag is off): delete
-  attachments that must go before turning the flag off.
+  deleted.
+- While `ATTACHMENTS_ENABLED` (or `MULTIMODAL_ENABLED`) is off the
+  attachment store is not built, so deleting a conversation then deletes
+  the conversation only. Its attachments stay until the **next startup**,
+  whose reconciliation deletes them (see below). Restart the backend after
+  such deletions when the images must go at once.
 - Deleting an attachment, or its expiry, leaves the runs that used it
   holding a reference to nothing; resuming such a run answers `409`.
 - Nothing here deletes what a provider received: each provider's terms
   apply, which the notice says.
+
+### Startup reconciliation of deleted conversations
+
+Every startup of the backend (with `RUNS_API_ENABLED`, which opens the
+database), whatever `MULTIMODAL_ENABLED`, `ATTACHMENTS_ENABLED`,
+`IMAGE_INPUT_ENABLED` and `MEMORY_ENABLED` say, reconciles the attachment
+uses against the conversations, before it accepts requests
+(`app/multimodal/reconciliation.py`). The database is the source of truth:
+
+- A use (`attachment_uses`) is **stale** when it names a conversation that
+  its tenant does not have. A conversation with that id that belongs to
+  another tenant does not make it valid.
+- An attachment with a stale use is **deleted** (its file, then its row and
+  all its uses) unless a use of the same tenant names a conversation that
+  still exists: then only its stale uses are removed and it is **kept**.
+  This differs from deleting a conversation while the flag is on, which
+  deletes an attachment shared with another conversation too: the
+  reconciliation only removes what nothing alive refers to.
+- A use by a run without a conversation does not keep an attachment of a
+  deleted conversation (as with the flag on). Attachments no conversation
+  ever used are never touched, and expiry is unchanged: expired
+  attachments are still the purge's job.
+
+Safeguards:
+
+- Each attachment is decided in one write transaction, which reads its
+  uses again: a use recorded meanwhile by an existing conversation keeps
+  it. It runs before the backend accepts requests, so no run of this
+  process can be admitted during it (the backend is one process per SQLite
+  database).
+- The file goes first, inside that transaction. If it cannot be removed,
+  the rows stay and the next startup tries again (`ERROR` log with the
+  tenant, the attachment id and the error code, never a path or image
+  data). If the database fails after the file went, the rows stay without
+  a file and the next startup deletes them.
+- Files are removed only as `ATTACHMENTS_DIR/<tenant>/<id>`, relative to the
+  directory's descriptor, without following links. The directory is
+  checked first and never created or changed: one that must not be used (a
+  link, not a directory, a shared directory) stops the reconciliation and
+  keeps every row; one that does not exist holds no file, so only rows are
+  removed.
+- With nothing to reconcile it does nothing: no table and no directory is
+  created. It never stops startup: a failure is logged and audited, and the
+  next startup tries again.
+
+Each attachment deleted is audited as `attachment.deleted` (actor `system`,
+`reason: conversation_reconciled`, `conversations`: the deleted
+conversation ids), and the round as `attachment.reconciled` (actor
+`system`, no tenant; details: `deleted`, `kept`, `uses_removed`,
+`failed`; outcome `failure` when something was left for the next
+startup).
+
+### Turning the flags off: features versus cleanup
+
+Turning `ATTACHMENTS_ENABLED` off (and so `IMAGE_INPUT_ENABLED`, which
+needs it) turns off the **features**: the attachment and vision routes do
+not exist, nothing can be uploaded, read or given to a run, and the
+attachment service and its hourly purge are not built. It does not turn off
+the **cleanup** of deleted conversations: the startup reconciliation above
+still runs, and it enables nothing (no route, no upload, no read, no
+directory).
+
+| With the flag off | Still happens | Does not happen |
+| --- | --- | --- |
+| Deleting a conversation | Conversation and messages deleted at once; its attachments at the next startup | Attachments deleted at once |
+| Attachment expiry | Nothing reads attachments, expired or not | The hourly purge: expired attachments stay on disk until the flag is on again |
+| Uploads, reads, runs with images | Nothing | Everything: `404` (routes absent) or `422` for runs |
 
 ### Cost
 
@@ -739,6 +811,11 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
   image to one task only.
 - A resumed run needs its images to still exist; there is no way to give
   it new ones.
+- With `ATTACHMENTS_ENABLED` off, the attachments of a deleted conversation
+  stay until the next startup (not at once), and expired attachments stay
+  until the flag is on again (the purge does not run).
+- The reconciliation runs only when the backend opens its database
+  (`RUNS_API_ENABLED=true`).
 
 ## Data kept, and for how long
 
@@ -753,7 +830,7 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 | Images given to a run (7.2b) | Process memory while its tasks run; the request to the provider | Until the run ends; nothing written |
 | Images at the provider (7.2b) | The provider of each model that saw them | The provider's terms (see the image notice); deleting the attachment does not delete them |
 | A run's image references (7.2b) | `runs` (SQLite): label, id, type, size | Kept like the run |
-| Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires |
+| Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires, or (a use by a deleted conversation) the next startup |
 | Answers about images (7.2b) | The run's result and its conversation; the LLM cache if enabled | Like any run result; the cache's TTL |
 | Consent | `media_consents` (SQLite) | Until revoked |
 | Usage | `media_usage` (SQLite): tenant, provider, model, seconds, bytes, cost | Kept, like the token ledger |
