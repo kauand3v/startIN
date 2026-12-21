@@ -2,6 +2,9 @@
 
 Ported from the experimental Go proxy (``kore-ai/.../proxy/proxyconnector.go``),
 which already mapped Ollama's native response to an OpenAI-style contract.
+
+A user message's images (Phase 7.2b) go in the message's ``images`` list
+(base64); only models declared in ``VISION_MODELS`` are given images.
 """
 
 from __future__ import annotations
@@ -104,4 +107,6 @@ def _wire_message(message: Message) -> dict[str, Any]:
         ]
     if message.role == "tool" and message.name:
         wire["tool_name"] = message.name
+    if message.images:
+        wire["images"] = [image.base64() for image in message.images]
     return wire

@@ -6,11 +6,18 @@ key). Create a conversation, then start runs with its ``conversation_id``
 (``POST /api/v1/runs``): each run receives the recent messages, and each
 completed run adds its objective and result. Creating and deleting a
 conversation are audited.
+
+Deleting a conversation also deletes the image attachments its runs were
+given (Phase 7.2b), each audited as ``attachment.deleted``. They are deleted
+first: if that fails, the conversation is kept and the request answers
+``503 attachment_storage_unavailable``, so deleting it again deletes both.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.api.deps import (
     CurrentPrincipal,
@@ -21,7 +28,10 @@ from app.api.deps import (
     require,
 )
 from app.memory import Conversation, ConversationMessage, ConversationStore
+from app.multimodal import MediaUnavailableError
 from app.security import AuditLog, Permission
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/conversations",
@@ -95,11 +105,15 @@ async def get_conversation(
 )
 async def delete_conversation(
     conversation_id: str,
+    request: Request,
     principal: CurrentPrincipal,
     tenant_id: TenantId,
     store: ConversationStore = Depends(get_conversations),  # noqa: B008
     audit: AuditLog = Depends(get_audit),  # noqa: B008
 ) -> Response:
+    if not store.exists(tenant_id, conversation_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
+    await _delete_attachments(request, audit, principal.id, tenant_id, conversation_id)
     if not store.delete(tenant_id, conversation_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
     audit.record(
@@ -110,3 +124,34 @@ async def delete_conversation(
         target_id=conversation_id,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _delete_attachments(
+    request: Request, audit: AuditLog, actor: str, tenant_id: str, conversation_id: str
+) -> None:
+    """Delete the attachments the conversation's runs were given (Phase 7.2b),
+    before the conversation itself: raises (503) if they cannot be."""
+    runtime = getattr(request.app.state, "multimodal", None)
+    service = runtime.attachments if runtime is not None else None
+    if service is None:
+        return
+
+    def deleted(attachment_id: str) -> None:
+        audit.record(
+            "attachment.deleted",
+            actor=actor,
+            tenant_id=tenant_id,
+            target_type="attachment",
+            target_id=attachment_id,
+            details={"reason": "conversation_deleted", "conversation_id": conversation_id},
+        )
+
+    try:
+        await service.delete_for_conversation(tenant_id, conversation_id, on_deleted=deleted)
+    except Exception:
+        logger.exception("conversation attachments not deleted, the conversation is kept")
+        raise MediaUnavailableError(
+            "the conversation's attachments could not be deleted, so the conversation was "
+            "kept: try again",
+            code="attachment_storage_unavailable",
+        ) from None

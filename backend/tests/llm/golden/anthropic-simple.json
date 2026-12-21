@@ -1,0 +1,1 @@
+{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":"Olá — quanto é 2+2? é 😀"}],"max_tokens":50,"system":"You are terse.","temperature":0.2}

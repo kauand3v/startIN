@@ -53,6 +53,24 @@ class ProviderResponseError(ProviderError):
     """The provider answered, but the payload could not be understood."""
 
 
+class ModelLacksVisionError(LLMError):
+    """A request carries images and no model of its chain can see them
+    (Phase 7.2b). Final: no model was called, and trying later cannot help."""
+
+    def __init__(self, chain: list[str]):
+        self.chain = chain
+        super().__init__(
+            "the request has images and no model of its chain can see them "
+            f"({', '.join(chain) or 'no model'}): see VISION_MODELS"
+        )
+
+
+class ImagesWithheldError(LLMError):
+    """A request's images were not sent (Phase 7.2b): the image gate of the
+    current task (:func:`~.router.image_gate`) said no, e.g. the caller
+    withdrew consent. Final: no model was called."""
+
+
 class AllModelsFailedError(LLMError):
     """Every model in the primary + fallback chain failed."""
 

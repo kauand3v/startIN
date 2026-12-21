@@ -25,6 +25,9 @@ and multimodal workflows), with no user-facing feature of its own:
   :func:`sanitize_image`).
 - :mod:`.attachments`: sanitised images kept for a limited time
   (:class:`AttachmentService`, table ``attachments``).
+- :mod:`.vision`: images for models (Phase 7.2b): the image processing
+  notice (:func:`image_notice`) and the loader of a run's images
+  (:class:`AttachmentImages`).
 - :mod:`.consent`: versioned processing notices and recorded consent
   (:class:`ProcessingNotice`, :class:`ConsentRegistry`).
 - :mod:`.usage`: per-minute usage and cost of media processing
@@ -37,6 +40,8 @@ Media content is never stored in the database, logged or cached. With
 routes of Phase 7.1 (:mod:`app.api.routes.audio`) are mounted only when
 ``VOICE_ENABLED`` is on too, and the attachment routes of Phase 7.2a
 (:mod:`app.api.routes.attachments`) only when ``ATTACHMENTS_ENABLED`` is.
+With ``IMAGE_INPUT_ENABLED`` as well, runs may be given attachments, and the
+image notice and consent routes (:mod:`app.api.routes.vision`) are mounted.
 """
 
 from .attachments import (
@@ -96,9 +101,11 @@ from .usage import (
     SQLiteMediaUsageStore,
 )
 from .validation import MediaDescriptor, MediaLimits, check_duration, identify, read_limited
+from .vision import AttachmentImages, image_notice
 
 __all__ = [
     "AttachmentFiles",
+    "AttachmentImages",
     "AttachmentNotFoundError",
     "AttachmentQuotaError",
     "AttachmentRecord",
@@ -157,6 +164,7 @@ __all__ = [
     "detect_format",
     "formats_for",
     "identify",
+    "image_notice",
     "install_error_handler",
     "read_limited",
     "sanitize_image",

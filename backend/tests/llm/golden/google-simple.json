@@ -1,0 +1,1 @@
+{"contents":[{"role":"user","parts":[{"text":"Olá — quanto é 2+2? é 😀"}]}],"systemInstruction":{"parts":[{"text":"You are terse."}]},"generationConfig":{"temperature":0.2,"maxOutputTokens":50}}

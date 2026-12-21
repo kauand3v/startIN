@@ -8,6 +8,8 @@ Translation from the provider-neutral types:
   turn, and consecutive results share one turn, as the API expects.
 - ``max_tokens`` is required by the API: requests without one use
   ``default_max_tokens`` (``ANTHROPIC_MAX_TOKENS``).
+- A user message with images (Phase 7.2b) becomes ``image`` blocks (base64
+  source) followed by its text, images first as Anthropic recommends.
 
 Anthropic has no embeddings endpoint, so this adapter only does chat.
 """
@@ -153,6 +155,23 @@ def _wire_messages(messages: list[Message]) -> tuple[str, list[dict[str, Any]]]:
                 for call in message.tool_calls
             )
             wire.append({"role": "assistant", "content": content})
+            continue
+        if message.images:
+            blocks: list[dict[str, Any]] = [
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image.media_type,
+                        "data": image.base64(),
+                    },
+                }
+                for image in message.images
+            ]
+            if message.content:
+                # The API refuses empty text blocks.
+                blocks.append({"type": "text", "text": message.content})
+            wire.append({"role": message.role, "content": blocks})
             continue
         wire.append({"role": message.role, "content": message.content})
     return "\n\n".join(system), wire

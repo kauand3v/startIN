@@ -26,6 +26,12 @@ Phase 6, provider routing and fallback:
   rejected credentials, unusable answer) after which a model is skipped for
   ``LLM_CIRCUIT_COOLDOWN_SECONDS``; then one call probes it again. Defaults 5
   and 30; ``LLM_CIRCUIT_FAILURES=0`` turns the circuit breaker off.
+
+Phase 7.2b, images for models:
+
+- ``VISION_MODELS``: more models that can be given images, comma-separated
+  ``<provider>/<pattern>`` (shell wildcards), added to the built-in table of
+  :mod:`.capabilities`, e.g. ``ollama/llava*,ollama/gemma3*``.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from app.security.secrets import read_secret
 
+from .capabilities import VisionModels
 from .providers.anthropic import DEFAULT_ANTHROPIC_URL
 from .providers.anthropic import DEFAULT_MAX_TOKENS as DEFAULT_ANTHROPIC_MAX_TOKENS
 from .providers.google import DEFAULT_GOOGLE_URL
@@ -84,6 +91,14 @@ class LLMSettings(BaseModel):
     routes: dict[str, list[ModelRef]] = Field(default_factory=dict)
     circuit_failures: int = Field(default=5, ge=0)
     circuit_cooldown_seconds: float = Field(default=30.0, gt=0)
+    #: ``VISION_MODELS`` patterns (Phase 7.2b), checked when read.
+    vision_models: list[str] = Field(default_factory=list)
+
+    @field_validator("vision_models")
+    @classmethod
+    def _check_vision_models(cls, patterns: list[str]) -> list[str]:
+        VisionModels(patterns)  # raises ValueError for a malformed pattern
+        return patterns
 
     @field_validator("routes")
     @classmethod
@@ -136,4 +151,6 @@ class LLMSettings(BaseModel):
             values["circuit_failures"] = int(failures)
         if cooldown := get("LLM_CIRCUIT_COOLDOWN_SECONDS"):
             values["circuit_cooldown_seconds"] = float(cooldown)
+        if vision := get("VISION_MODELS"):
+            values["vision_models"] = [p.strip() for p in vision.split(",") if p.strip()]
         return cls(**values)

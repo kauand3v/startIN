@@ -164,3 +164,13 @@ def test_an_epilogue_is_ignored_but_a_preamble_is_refused():
     data = body(part("file", b"abc", filename="x.wav"))
     assert read(data + b"epilogue").file.data == b"abc"
     assert code_of(b"preamble\r\n" + data) == "malformed_upload"
+
+
+@pytest.mark.parametrize("size", [1, 7, 4096])
+def test_the_body_must_start_with_its_boundary(size):
+    # Checked here, whatever the parser library does with a preamble.
+    data = body(part("file", b"abc", filename="x.wav"))
+    assert read(b"\r\n" + data, chunk=size).file.data == b"abc"
+    for prefix in (b"x", b"-", b"--testboundary12\r\n", b"--other\r\n", b"\r\nnote\r\n"):
+        assert code_of(prefix + data, chunk=size) == "malformed_upload"
+    assert code_of(b"--testbou", chunk=size) == "malformed_upload"

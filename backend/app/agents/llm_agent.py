@@ -82,11 +82,19 @@ class LLMAgent(Agent):
         tools = self.toolbox.tools_for(tenant_id)
         return f"{self._planner_description} {self.toolbox.summary(tools)}"
 
+    def image_models(self) -> list[str]:
+        """The models of the agent's chain that can see images (none when its
+        client cannot tell, e.g. a client without a router)."""
+        vision_chain = getattr(self._client, "vision_chain", None)
+        if not callable(vision_chain):
+            return []
+        return [str(ref) for ref in vision_chain(self._model)]
+
     def build_request(self, task: AgentTask) -> ChatRequest:
         return ChatRequest(
             messages=[
                 Message(role="system", content=self.system_prompt),
-                Message(role="user", content=render_task(task)),
+                Message(role="user", content=render_task(task), images=task.images),
             ],
             temperature=self._temperature,
             max_tokens=self._max_tokens,

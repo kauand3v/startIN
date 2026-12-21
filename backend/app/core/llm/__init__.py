@@ -17,6 +17,7 @@ from collections.abc import Callable
 from app.core.cache import Cache
 
 from .base import LLMProvider
+from .capabilities import VisionModels
 from .circuit import CircuitBreakers, CircuitState, Ticket
 from .config import LLMSettings
 from .embeddings import (
@@ -30,8 +31,10 @@ from .errors import (
     AllModelsFailedError,
     AuthenticationError,
     ConfigurationError,
+    ImagesWithheldError,
     InvalidRequestError,
     LLMError,
+    ModelLacksVisionError,
     ProviderError,
     ProviderResponseError,
     ProviderUnavailableError,
@@ -42,10 +45,18 @@ from .providers.anthropic import AnthropicProvider
 from .providers.google import GoogleProvider
 from .providers.ollama import OllamaProvider
 from .providers.openai import OpenAIProvider
-from .router import CircuitOpenError, ModelRouter, ProviderRegistry, RoutedClient, circuit_logger
+from .router import (
+    CircuitOpenError,
+    ModelRouter,
+    ProviderRegistry,
+    RoutedClient,
+    circuit_logger,
+    image_gate,
+)
 from .types import (
     ChatRequest,
     ChatResponse,
+    ImageInput,
     Message,
     ModelRef,
     ToolCall,
@@ -116,6 +127,7 @@ def build_router(
         breakers=breakers,
         cache=cache,
         may_cache=may_cache,
+        vision=VisionModels(settings.vision_models),
     )
 
 
@@ -134,11 +146,15 @@ __all__ = [
     "EmbeddingResponse",
     "EmbeddingResult",
     "GoogleProvider",
+    "ImageInput",
     "InvalidRequestError",
     "LLMError",
     "LLMProvider",
     "LLMSettings",
     "Message",
+    "ModelLacksVisionError",
+    "ImagesWithheldError",
+    "image_gate",
     "ModelRef",
     "ModelRouter",
     "OllamaProvider",
@@ -153,6 +169,7 @@ __all__ = [
     "ToolCall",
     "ToolDefinition",
     "Usage",
+    "VisionModels",
     "build_embedder",
     "build_registry",
     "build_router",

@@ -1025,8 +1025,9 @@ recorded per minute in `media_usage`. Errors answer
 
 Upload images, kept sanitised for a limited time. Off by default: with
 `ATTACHMENTS_ENABLED=true` (needs `MULTIMODAL_ENABLED`) the backend mounts
-the routes below and purges expired attachments every hour. Nothing is sent
-to a model yet (Phase 7.2b).
+the routes below and purges expired attachments every hour. Uploading sends
+nothing to a model; runs are given attachments only with
+`IMAGE_INPUT_ENABLED` (Phase 7.2b, next section).
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -1056,6 +1057,43 @@ Details, retention and error codes are in
 [docs/multimodal.md](../docs/multimodal.md). Tests:
 `tests/test_attachments_api.py`, `tests/multimodal/test_images.py` and
 `tests/multimodal/test_attachments.py`.
+
+## Images for models (Phase 7.2b, `attachments` in `POST /api/v1/runs`)
+
+Give a run image attachments: its agents send them, with the objective, to
+models that can see images. Off by default: with `IMAGE_INPUT_ENABLED=true`
+(needs `ATTACHMENTS_ENABLED`) runs accept `attachments` and the backend
+mounts the image processing notice and consent routes.
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `IMAGE_INPUT_ENABLED` | Let runs be given attachments; mount `/api/v1/vision` | `false` |
+| `IMAGE_INPUT_MAX_PER_RUN` | Images one run may be given (at most 20) | `5` |
+| `IMAGE_NOTICE_EXTRA` | Text added to the image processing notice | none |
+| `VISION_MODELS` | More models that can see images, e.g. `ollama/llava*` (added to the built-in table of OpenAI, Anthropic and Gemini models) | none |
+
+| Route | Permission | Purpose |
+| --- | --- | --- |
+| `GET /api/v1/vision/notice` | `attachments:read` | The notice: which models may receive the images, retention |
+| `POST /api/v1/vision/consent` | `runs:write` | Accept the current notice version |
+| `DELETE /api/v1/vision/consent` | `runs:write` | Withdraw consent |
+
+```bash
+curl -X POST localhost:8000/api/v1/runs -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "What does this chart show?", "agent": "analyst", "attachments": ["<id>"]}'
+```
+
+The images are labelled A1, A2... and sent inline (base64) only to models
+the capability table says can see them; a run whose agents have none is
+refused (`422 model_lacks_vision`), as is one without consent (`428`). The
+run, its conversation, logs and traces keep labels and references, never
+images; deleting a conversation deletes the attachments its runs used.
+Requests without images are sent byte for byte as before. Details,
+limitations and error codes are in
+[docs/multimodal.md](../docs/multimodal.md#images-for-models-phase-72b).
+Tests: `tests/test_vision_api.py`, `tests/llm/test_images.py`,
+`tests/llm/test_golden.py`, `tests/runtime/test_engine_images.py` and
+`tests/multimodal/test_vision.py`.
 
 ## `GET /health`
 

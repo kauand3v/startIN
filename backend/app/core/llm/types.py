@@ -6,13 +6,27 @@ so the rest of the platform never depends on a specific vendor's API shape.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 Role = Literal["system", "user", "assistant", "tool"]
+
+#: Image types every provider with vision accepts inline (Phase 7.2b). Stored
+#: attachments are only ever PNG or JPEG (they are encoded again on upload).
+ImageMediaType = Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
 
 #: Tool names every supported provider accepts (OpenAI's rule is the strictest).
 TOOL_NAME_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
@@ -86,11 +100,42 @@ class ToolCall(BaseModel):
         return cls(**common, invalid_arguments=str(arguments)[:2000])
 
 
+class ImageInput(BaseModel):
+    """An image given to the model with a ``user`` message (Phase 7.2b).
+
+    The bytes travel only to the provider: they are left out of every dump
+    of the model (so of cache keys, traces and stored records) and of its
+    ``repr``; what identifies the image there is its SHA-256, checked
+    against the bytes when the object is built.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    media_type: ImageMediaType
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    data: bytes = Field(min_length=1, exclude=True, repr=False)
+
+    @model_validator(mode="after")
+    def _hash_matches(self) -> ImageInput:
+        if hashlib.sha256(self.data).hexdigest() != self.sha256:
+            raise ValueError("sha256 does not match the image data")
+        return self
+
+    @classmethod
+    def of(cls, data: bytes, media_type: ImageMediaType) -> ImageInput:
+        return cls(media_type=media_type, sha256=hashlib.sha256(data).hexdigest(), data=data)
+
+    def base64(self) -> str:
+        return base64.b64encode(self.data).decode("ascii")
+
+
 class Message(BaseModel):
     """One chat message.
 
     ``assistant`` messages may carry the ``tool_calls`` the model made; a
     ``tool`` message answers one of them (``tool_call_id``, tool ``name``).
+    A ``user`` message may carry ``images`` (Phase 7.2b), sent with its text
+    to models that can see them; the router only picks such models for it.
     """
 
     role: Role
@@ -98,6 +143,22 @@ class Message(BaseModel):
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_call_id: str | None = None
     name: str | None = None
+    images: list[ImageInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _images_from_user(self) -> Message:
+        if self.images and self.role != "user":
+            raise ValueError("only user messages can carry images")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A message without images dumps exactly as before Phase 7.2b, so
+        # text-only requests keep their cache keys.
+        data: dict[str, Any] = handler(self)
+        if not self.images:
+            data.pop("images", None)
+        return data
 
 
 class ChatRequest(BaseModel):
@@ -108,6 +169,11 @@ class ChatRequest(BaseModel):
     max_tokens: int | None = Field(default=None, gt=0)
     #: Tools the model may call. Empty: plain completion.
     tools: list[ToolDefinition] = Field(default_factory=list)
+
+    @property
+    def image_count(self) -> int:
+        """How many images the request's messages carry."""
+        return sum(len(message.images) for message in self.messages)
 
 
 class Usage(BaseModel):

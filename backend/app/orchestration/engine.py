@@ -84,6 +84,14 @@ Failure recovery and execution controls (Phase 5):
   against the tenant's permissions again). The new run records the one it
   resumes (``run.resumed_from``) and is audited.
 
+Images (Phase 7.2b): a run may be given images, as references to its
+tenant's attachments (``run.attachments``, see :mod:`.images`). They are read
+by the ``images`` loader when the run starts and held in memory only; every
+task's agent gets them with its prompt, so a run with images uses only the
+agents that can see them (:meth:`Orchestrator.image_agents`) and fails before
+any model call if one cannot be read. The Planner, the Reviewer and the
+conversation get their labels, never the images.
+
 :meth:`Orchestrator.run` executes a run and waits for it;
 :meth:`Orchestrator.submit` starts it in the background and returns the run
 at once, so callers such as the HTTP API can poll its state.
@@ -115,7 +123,7 @@ from app.agents import (
 )
 from app.agents.guardian import describe as describe_findings
 from app.core.lifecycle import ShuttingDownError
-from app.core.llm import Usage, is_transient
+from app.core.llm import ImageInput, Usage, image_gate, is_transient
 from app.core.tenancy import validate_tenant_id
 from app.knowledge.citations import Citation, CitationRegistry
 from app.observability.metrics import Metrics
@@ -126,11 +134,24 @@ from app.security.tenants import TenantPermissions, allowed_agents
 from app.tools import ToolCallStatus, ToolExecutor
 
 from .config import OrchestrationSettings
+from .images import (
+    AttachmentUnavailableError,
+    ImageInputError,
+    ImageLoader,
+    RunAttachment,
+    for_agents,
+    for_history,
+    for_planner,
+    for_reviewer,
+)
 from .plan import Plan, PlanValidationError
 from .planner import Planner, PlanningError
 from .state import InMemoryRunStore, Run, RunStatus, RunStore, TaskState, TaskStatus
 
 logger = logging.getLogger(__name__)
+
+#: Why a run's images were not sent (Phase 7.2b): the notice was withdrawn.
+_NO_CONSENT = "the image processing notice is no longer accepted by who started the run"
 
 #: Called with the finished run by :meth:`Orchestrator.submit`.
 RunCallback = Callable[[Run], Awaitable[None]]
@@ -175,8 +196,12 @@ class Orchestrator:
         metrics: Metrics | None = None,
         tenant_permissions: TenantPermissions | None = None,
         usage_meter: UsageMeter | None = None,
+        images: ImageLoader | None = None,
     ):
         self.agents = agents
+        #: Reads the images of runs given attachments (Phase 7.2b); ``None``:
+        #: runs cannot be given images.
+        self.images = images
         self.planner = planner
         self.tenant_permissions = tenant_permissions
         self.usage_meter = usage_meter
@@ -214,13 +239,15 @@ class Orchestrator:
         tenant_id: str | None = None,
         conversation_id: str | None = None,
         actor: str | None = None,
+        attachments: list[RunAttachment] | None = None,
     ) -> Run:
         """Create and store a run, after the Guardian's objective checks.
 
         A blocked objective gives a run that is already ``failed``. Raises
         ``ValueError`` for an empty objective, an invalid tenant, or a
         conversation without memory or without a tenant, and ``LookupError``
-        for a conversation the tenant does not have.
+        for a conversation the tenant does not have. ``attachments`` must
+        have been checked with :meth:`check_images`.
         """
         objective = objective.strip()
         if not objective:
@@ -239,6 +266,7 @@ class Orchestrator:
             tenant_id=tenant_id,
             conversation_id=conversation_id,
             created_by=actor,
+            attachments=attachments or [],
         )
         if self.guardian is not None:
             findings = self.guardian.check_objective(objective)
@@ -251,6 +279,12 @@ class Orchestrator:
                     self.metrics.run_finished("failed", 0.0, 0, 0)
         self.store.save(run)
         if self.audit is not None:
+            details: dict[str, object] = {
+                "conversation_id": conversation_id,
+                "blocked_by_guardian": run.finished,
+            }
+            if run.attachments:
+                details["attachments"] = len(run.attachments)
             self.audit.record(
                 "run.created",
                 actor=actor or "system",
@@ -258,12 +292,60 @@ class Orchestrator:
                 outcome=AuditOutcome.FAILURE if run.finished else AuditOutcome.SUCCESS,
                 target_type="run",
                 target_id=run.id,
-                details={
-                    "conversation_id": conversation_id,
-                    "blocked_by_guardian": run.finished,
-                },
+                details=details,
             )
         return run
+
+    def image_agents(self, tenant_id: str | None) -> list[str]:
+        """The agents ``tenant_id``'s runs may use that can see images."""
+        return [name for name in self.agents_for(tenant_id) if self.agents.get(name).sees_images()]
+
+    def image_destinations(self) -> list[str]:
+        """Every model any agent may send a run's images to, in order: what
+        the image processing notice names."""
+        models: list[str] = []
+        for agent in self.agents:
+            for model in agent.image_models():
+                if model not in models:
+                    models.append(model)
+        return models
+
+    def check_images(
+        self,
+        attachments: list[RunAttachment] | None,
+        *,
+        agent: str | None,
+        tenant_id: str | None,
+    ) -> None:
+        """Raise :class:`~.images.ImageInputError` unless a run of
+        ``tenant_id`` (with ``agent`` only, or planned) can be given
+        ``attachments``: image input must be on, the run needs a tenant, and
+        the agent, or for a planned run at least one agent the tenant may use,
+        must be able to see images (``model_lacks_vision``)."""
+        if not attachments:
+            return
+        if self.images is None:
+            raise ImageInputError(
+                "runs cannot be given images: image input is not enabled",
+                code="image_input_disabled",
+            )
+        if tenant_id is None:
+            raise ImageInputError(
+                "a run with images needs a tenant", code="attachments_need_tenant"
+            )
+        seeing = self.image_agents(tenant_id)
+        if agent is not None and agent not in seeing:
+            raise ImageInputError(
+                f"agent {agent!r} cannot see images: none of its models accepts them "
+                "(see VISION_MODELS)",
+                code="model_lacks_vision",
+            )
+        if not seeing:
+            raise ImageInputError(
+                "no agent available for this tenant can see images: none of their models "
+                "accepts them (see VISION_MODELS)",
+                code="model_lacks_vision",
+            )
 
     async def run(
         self,
@@ -273,6 +355,7 @@ class Orchestrator:
         tenant_id: str | None = None,
         conversation_id: str | None = None,
         actor: str | None = None,
+        attachments: list[RunAttachment] | None = None,
     ) -> Run:
         """Execute ``objective`` and return the finished run.
 
@@ -282,8 +365,13 @@ class Orchestrator:
         run and its unfinished tasks are marked failed before the exception
         propagates, so no run is left in an active state.
         """
+        self.check_images(attachments, agent=agent, tenant_id=tenant_id)
         run = self.create_run(
-            objective, tenant_id=tenant_id, conversation_id=conversation_id, actor=actor
+            objective,
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+            actor=actor,
+            attachments=attachments,
         )
         return await self.execute(run, agent=agent)
 
@@ -296,6 +384,8 @@ class Orchestrator:
         conversation_id: str | None = None,
         on_finish: RunCallback | None = None,
         actor: str | None = None,
+        attachments: list[RunAttachment] | None = None,
+        before_start: Callable[[Run], None] | None = None,
     ) -> Run:
         """Start a run in the background and return it immediately.
 
@@ -306,14 +396,35 @@ class Orchestrator:
         before it started, which is returned already failed); its errors are
         logged. Raises :class:`~app.core.lifecycle.ShuttingDownError` once
         :meth:`drain` has started.
+
+        ``before_start`` is called with the stored run before it can start
+        (e.g. to record which attachments it uses); if it raises, the run is
+        failed without starting and the error is raised.
         """
         self._check_accepting()
+        self.check_images(attachments, agent=agent, tenant_id=tenant_id)
         run = self.create_run(
-            objective, tenant_id=tenant_id, conversation_id=conversation_id, actor=actor
+            objective,
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+            actor=actor,
+            attachments=attachments,
         )
         if not run.finished:
+            self._before_start(run, before_start)
             self._start_background(run, agent, on_finish)
         return run
+
+    def _before_start(self, run: Run, before_start: Callable[[Run], None] | None) -> None:
+        if before_start is None:
+            return
+        try:
+            before_start(run)
+        except Exception as exc:
+            run.fail(f"not started: {type(exc).__name__}")
+            self._persist(run)
+            logger.warning("run not started run_id=%s error=%s", run.id, type(exc).__name__)
+            raise
 
     def _check_accepting(self) -> None:
         if not self.accepting:
@@ -325,6 +436,7 @@ class Orchestrator:
         *,
         actor: str | None = None,
         on_finish: RunCallback | None = None,
+        before_start: Callable[[Run], None] | None = None,
     ) -> Run:
         """Start, in the background, a new run that picks up ``source``.
 
@@ -337,15 +449,17 @@ class Orchestrator:
         ``ValueError`` when ``source`` cannot be resumed, and the errors of
         :meth:`create_run` (e.g. ``LookupError`` when its conversation was
         deleted), and :class:`~app.core.lifecycle.ShuttingDownError` once
-        :meth:`drain` has started.
+        :meth:`drain` has started. ``before_start`` is as for :meth:`submit`.
         """
         self._check_accepting()
         source.check_resumable()
+        self.check_images(source.attachments, agent=None, tenant_id=source.tenant_id)
         run = self.create_run(
             source.objective,
             tenant_id=source.tenant_id,
             conversation_id=source.conversation_id,
             actor=actor,
+            attachments=[item.model_copy() for item in source.attachments],
         )
         if run.finished:  # blocked by the Guardian: not started
             run.resumed_from = source.id
@@ -367,6 +481,7 @@ class Orchestrator:
                 },
             )
         logger.info("run resumed run_id=%s resumed_from=%s", run.id, source.id)
+        self._before_start(run, before_start)
         self._start_background(run, None, on_finish)
         return run
 
@@ -613,7 +728,7 @@ class Orchestrator:
                 run.tenant_id,
                 run.conversation_id,
                 run_id=run.id,
-                objective=run.objective,
+                objective=for_history(run.objective, run.attachments),
                 output=run.output or "",
                 citations=run.citations,
             )
@@ -623,11 +738,14 @@ class Orchestrator:
     async def _drive(self, run: Run, agent: str | None) -> Run:
         objective = run.objective
         history = self._history(run)
+        images = await self._load_images(run)
+        if images is None:
+            return run
         if run.resumed_from is not None:
             if not self._check_resumed_plan(run):
                 return run
             run.start_resumed()
-            return await self._finish(run, objective, history)
+            return await self._finish(run, objective, history, images)
         plan: Plan | None = None
         with span("plan", mode="single" if agent else "planned") as plan_span:
             try:
@@ -650,20 +768,60 @@ class Orchestrator:
             return run
 
         run.start(plan)
-        return await self._finish(run, objective, history)
+        return await self._finish(run, objective, history, images)
+
+    async def _load_images(self, run: Run) -> list[ImageInput] | None:
+        """The run's images, read now and kept in memory for this execution
+        only; ``None`` (the run failed) when one cannot be read."""
+        if not run.attachments:
+            return []
+        if self.images is None or run.tenant_id is None:  # check_images refuses both
+            run.fail("images cannot be read: image input is not enabled")
+            return None
+        with span("images", count=len(run.attachments)) as images_span:
+            if not self._may_send_images(run):
+                images_span.fail("consent withdrawn")
+                run.fail(f"images not sent: {_NO_CONSENT}")
+                logger.warning("run failed run_id=%s stage=images", run.id)
+                return None
+            try:
+                return await self.images.load(run.tenant_id, run.attachments)
+            except AttachmentUnavailableError as exc:
+                images_span.fail(str(exc))
+                run.fail(f"images cannot be read: {exc}")
+            except Exception as exc:
+                logger.exception("run images not read run_id=%s", run.id)
+                images_span.fail(type(exc).__name__)
+                run.fail(f"images cannot be read: {type(exc).__name__}")
+        logger.warning("run failed run_id=%s stage=images", run.id)
+        return None
+
+    def _may_send_images(self, run: Run) -> bool:
+        """Whether who started the run still accepts the image notice."""
+        if self.images is None or run.tenant_id is None:
+            return False
+        return self.images.may_send(run.tenant_id, run.created_by)
+
+    def _allowed_agents(self, run: Run) -> list[str]:
+        """The agents the run may use: those of its tenant, and of them only
+        those that can see images when the run has some."""
+        if run.attachments:
+            return self.image_agents(run.tenant_id)
+        return self.agents_for(run.tenant_id)
 
     def _check_resumed_plan(self, run: Run) -> bool:
         """Check a resumed run's plan against the agents its tenant may use now."""
         plan = run.plan
         if plan is None:  # Run.resume_from always sets it
             raise RuntimeError(f"resumed run {run.id} has no plan")
-        allowed = self.agents_for(run.tenant_id)
+        allowed = self._allowed_agents(run)
         with span("plan", mode="resumed", tasks=len(plan.tasks)) as plan_span:
             try:
                 for task in plan.tasks:
                     if task.agent in self.agents and task.agent not in allowed:
                         raise PlanValidationError(
                             f"agent {task.agent!r} is not available for this tenant"
+                            + (" with images" if run.attachments else "")
                         )
                 plan.validate_for(allowed, max_tasks=len(plan.tasks))
             except PlanValidationError as exc:
@@ -673,9 +831,15 @@ class Orchestrator:
                 return False
         return True
 
-    async def _finish(self, run: Run, objective: str, history: list[HistoryMessage]) -> Run:
+    async def _finish(
+        self,
+        run: Run,
+        objective: str,
+        history: list[HistoryMessage],
+        images: list[ImageInput],
+    ) -> Run:
         """Run the tasks, then aggregate and review the result."""
-        await self._execute(run, history)
+        await self._execute(run, history, images)
 
         failed = [t for t in run.tasks if t.status is not TaskStatus.SUCCEEDED]
         if self._over_budget(run):
@@ -694,7 +858,9 @@ class Orchestrator:
             run.start_review()
             with span("review") as review_span:
                 try:
-                    run.review = await self.reviewer.review(objective, output, run.citations)
+                    run.review = await self.reviewer.review(
+                        for_reviewer(objective, run.attachments), output, run.citations
+                    )
                     run.review_usage = run.review.usage
                 except AgentError as exc:
                     run.review_usage = exc.usage
@@ -725,24 +891,29 @@ class Orchestrator:
         return run
 
     async def _plan(self, run: Run, agent: str | None, history: list[HistoryMessage]) -> Plan:
-        allowed = self.agents_for(run.tenant_id)
+        allowed = self._allowed_agents(run)
+        with_images = " with images" if run.attachments else ""
         if agent is not None:
             if agent in self.agents and agent not in allowed:
-                raise PlanValidationError(f"agent {agent!r} is not available for this tenant")
+                raise PlanValidationError(
+                    f"agent {agent!r} is not available for this tenant{with_images}"
+                )
             plan = Plan.single(agent, run.objective)
             plan.validate_for(allowed, max_tasks=self.settings.max_plan_tasks)
             return plan
         if not allowed:
-            raise PlanValidationError("no agents are available for this tenant")
+            raise PlanValidationError(f"no agents are available for this tenant{with_images}")
         plan, run.planning_usage = await self.planner.plan(
-            run.objective,
+            for_planner(run.objective, run.attachments),
             self.agents.describe(allowed, tenant_id=run.tenant_id),
             max_tasks=self.settings.max_plan_tasks,
             history=history,
         )
         return plan
 
-    async def _execute(self, run: Run, history: list[HistoryMessage]) -> None:
+    async def _execute(
+        self, run: Run, history: list[HistoryMessage], images: list[ImageInput]
+    ) -> None:
         done = {task.id: asyncio.Event() for task in run.tasks}
         slots = self._semaphore()
         # Results reused from a resumed run keep their labels.
@@ -767,7 +938,7 @@ class Orchestrator:
                             "(RUN_MAX_TOKENS)"
                         )
                         return
-                    await self._run_task(run, state, history, citations)
+                    await self._run_task(run, state, history, citations, images)
             finally:
                 done[state.id].set()
 
@@ -793,6 +964,7 @@ class Orchestrator:
         state: TaskState,
         history: list[HistoryMessage],
         citations: CitationRegistry,
+        images: list[ImageInput],
     ) -> None:
         agent = self.agents.get(state.agent)
         inputs = [
@@ -807,12 +979,13 @@ class Orchestrator:
         ]
         task = AgentTask(
             task_id=state.id,
-            objective=run.objective,
+            objective=for_agents(run.objective, run.attachments),
             instruction=state.instruction,
             inputs=inputs,
             tenant_id=run.tenant_id,
             history=history,
             run_id=run.id,
+            images=images,
         )
         # The agent appends tool calls to this list as they happen, so they are
         # part of the task (and visible while it runs) whatever its outcome.
@@ -827,10 +1000,15 @@ class Orchestrator:
         ):
             spent = Usage()  # tokens of the attempts that failed
             while True:
+                if images and not self._may_send_images(run):
+                    # Consent was withdrawn while the run was in progress.
+                    state.fail(f"images not sent: {_NO_CONSENT}", usage=spent)
+                    break
                 state.attempts += 1
                 error: AgentError | None = None
                 try:
-                    result = await asyncio.wait_for(agent.run(task), timeout=timeout)
+                    with image_gate(lambda: self._may_send_images(run)):
+                        result = await asyncio.wait_for(agent.run(task), timeout=timeout)
                 except TimeoutError:
                     state.fail(f"timed out after {timeout:g}s", usage=spent)
                 except AgentError as exc:
