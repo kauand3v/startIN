@@ -28,6 +28,9 @@ and multimodal workflows), with no user-facing feature of its own:
 - :mod:`.reconciliation`: removes, at every startup and whatever the flags,
   the attachments only deleted conversations used
   (:func:`reconcile_at_startup`).
+- :mod:`.maintenance`: while the attachment service is not built, that
+  reconciliation and the purge of expired attachments, at startup and every
+  hour (:class:`AttachmentMaintenance`).
 - :mod:`.vision`: images for models (Phase 7.2b): the image processing
   notice (:func:`image_notice`) and the loader of a run's images
   (:class:`AttachmentImages`).
@@ -40,7 +43,8 @@ and multimodal workflows), with no user-facing feature of its own:
 
 Media content is never stored in the database, logged or cached. With
 ``MULTIMODAL_ENABLED`` off (the default) nothing here is built, except the
-startup reconciliation of :mod:`.reconciliation`, which only deletes. The audio
+attachment cleanup of :mod:`.reconciliation` and :mod:`.maintenance`, which
+only deletes. The audio
 routes of Phase 7.1 (:mod:`app.api.routes.audio`) are mounted only when
 ``VOICE_ENABLED`` is on too, and the attachment routes of Phase 7.2a
 (:mod:`app.api.routes.attachments`) only when ``ATTACHMENTS_ENABLED`` is.
@@ -55,6 +59,9 @@ from .attachments import (
     AttachmentRecord,
     AttachmentRegistry,
     AttachmentService,
+    PurgeReport,
+    purge_attachments,
+    record_purge,
 )
 from .config import MultimodalSettings
 from .consent import (
@@ -87,6 +94,7 @@ from .errors import (
 )
 from .formats import FORMATS, FORMATS_BY_NAME, MediaFormat, Modality, detect_format, formats_for
 from .images import ImageLimits, SanitizedImage, sanitize_image
+from .maintenance import AttachmentMaintenance, MaintenanceReport
 from .reconciliation import (
     ReconciliationReport,
     attachments_dir_from_env,
@@ -116,6 +124,7 @@ from .vision import AttachmentImages, image_notice
 __all__ = [
     "AttachmentFiles",
     "AttachmentImages",
+    "AttachmentMaintenance",
     "AttachmentNotFoundError",
     "AttachmentQuotaError",
     "AttachmentRecord",
@@ -146,6 +155,7 @@ __all__ = [
     "MediaUsageMeter",
     "MediaUsageRecord",
     "MediaUsageTotal",
+    "MaintenanceReport",
     "Modality",
     "ModalityNotAllowedError",
     "MultimodalRuntime",
@@ -156,6 +166,7 @@ __all__ = [
     "ProviderFailureError",
     "ProviderMisconfiguredError",
     "ProviderTimeoutError",
+    "PurgeReport",
     "ReconciliationReport",
     "SQLiteConsentStore",
     "SanitizedImage",
@@ -178,8 +189,10 @@ __all__ = [
     "identify",
     "image_notice",
     "install_error_handler",
+    "purge_attachments",
     "read_limited",
     "reconcile_at_startup",
     "reconcile_deleted_conversations",
+    "record_purge",
     "sanitize_image",
 ]

@@ -167,7 +167,8 @@ the backend container) only while its request runs: nothing reaches the
 With `MULTIMODAL_ENABLED=true` and `ATTACHMENTS_ENABLED=true`, uploaded
 images are kept, sanitised, under `/data/attachments` (next to
 `SQLITE_PATH`) for `ATTACHMENTS_RETENTION_DAYS` (7 by default) and purged
-hourly. See [multimodal.md](multimodal.md#image-attachments-phase-72a).
+hourly, whatever the flags later say. See
+[multimodal.md](multimodal.md#image-attachments-phase-72a).
 
 - Let the proxy pass bodies a little above `IMAGE_MAX_BYTES` (5 MB by
   default) to `POST /api/v1/attachments`.
@@ -176,17 +177,19 @@ hourly. See [multimodal.md](multimodal.md#image-attachments-phase-72a).
   longer than the attachment retention you promise.
 - Plan disk space for up to `ATTACHMENTS_MAX_PER_TENANT` images per tenant
   (a stored image is usually a few hundred KB).
-- Turning `ATTACHMENTS_ENABLED` off removes the attachment routes, uploads,
-  reads and the hourly purge, but not the cleanup of deleted conversations:
-  every startup deletes the images that only deleted conversations used,
-  whatever the flags (audited as `attachment.reconciled`). A conversation
-  deleted while the flag is off keeps its images until then, so restart the
-  backend when they must go at once. Keep `ATTACHMENTS_DIR` pointing at the
-  same directory after turning the flag off: the reconciliation never
-  creates it, takes a directory that does not exist to hold no image (it
-  then removes only database rows), and refuses (keeping the rows, logging
-  an error) one that is a link or a shared directory. See
-  [multimodal.md](multimodal.md#startup-reconciliation-of-deleted-conversations).
+- Turning `ATTACHMENTS_ENABLED` (or `MULTIMODAL_ENABLED`) off removes the
+  attachment routes, uploads and reads, not the cleanup: at startup and
+  every hour the backend still purges expired images and stray files
+  (audited as `attachment.expired`) and deletes the images that only
+  deleted conversations used (audited as `attachment.reconciled`), whatever
+  the flags. A conversation deleted while the flag is off keeps its images
+  until the next round (at most an hour) or startup, so restart the backend
+  when they must go at once. Keep `ATTACHMENTS_DIR` pointing at the same
+  directory after turning the flag off: the cleanup never creates it, takes
+  a directory that does not exist to hold no image (it then removes only
+  database rows), and refuses (keeping the rows, logging an error, auditing
+  a `failure`) one that is a link or a shared directory. See
+  [multimodal.md](multimodal.md#attachment-maintenance-with-the-flags-off).
 
 ## Images for models (optional, Phase 7.2b)
 
@@ -382,7 +385,7 @@ brings back nor removes a file:
   called. The row goes when it expires, as usual.
 - An image uploaded after the backup has a file but no row. The attachment
   purge removes such files an hour after they were written; it runs at startup
-  and hourly, only while `ATTACHMENTS_ENABLED` is on
+  and hourly, whatever the multimodal flags, while the runs API is on
   ([retention](multimodal.md#retention-and-deletion)).
 
 ## Rotating a secret

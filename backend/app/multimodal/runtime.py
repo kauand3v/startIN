@@ -38,7 +38,14 @@ from app.core.llm.circuit import CircuitBreakers
 from app.security.audit import AuditLog
 from app.security.tenants import TenantPermissions
 
-from .attachments import AttachmentFiles, AttachmentRegistry, AttachmentService
+from .attachments import (
+    PURGE_INTERVAL_SECONDS,
+    AttachmentFiles,
+    AttachmentRegistry,
+    AttachmentService,
+    PurgeReport,
+    record_purge,
+)
 from .config import MultimodalSettings
 from .consent import ConsentRegistry, InMemoryConsentStore, ProcessingNotice, SQLiteConsentStore
 from .errors import MediaBusyError, MediaUnavailableError, ModalityNotAllowedError
@@ -131,7 +138,7 @@ class MultimodalRuntime:
         #: is on and an agent can see images (see :func:`.vision.image_notice`).
         self.image_notice: ProcessingNotice | None = None
         #: How often expired attachments are purged (see :meth:`start`).
-        self.purge_interval_seconds = 3600.0
+        self.purge_interval_seconds = PURGE_INTERVAL_SECONDS
         self._purger: asyncio.Task[None] | None = None
         self._purge_round: asyncio.Future[int] | None = None
         self.slots = MediaSlots(settings.max_active, settings.max_active_per_tenant)
@@ -310,11 +317,11 @@ def build_attachment_service(
 ) -> AttachmentService:
     """The attachment service of ``ATTACHMENTS_ENABLED``, its directory
     prepared (``ATTACHMENTS_DIR``, else ``default_dir``). A directory that
-    must not be used, or cannot be created, stops startup."""
+    must not be used, or cannot be created, stops startup. Its purges are
+    audited like those of :mod:`.maintenance` (:func:`.attachments.record_purge`)."""
 
-    def on_purge(count: int) -> None:
-        if audit is not None:
-            audit.record("attachment.expired", actor=SYSTEM_ACTOR, details={"count": count})
+    def on_purge_report(report: PurgeReport) -> None:
+        record_purge(audit, report, actor=SYSTEM_ACTOR)
 
     files = AttachmentFiles(settings.attachments_dir or default_dir)
     files.prepare()
@@ -324,7 +331,7 @@ def build_attachment_service(
         limits=settings.image_limits(),
         retention=timedelta(days=settings.attachments_retention_days),
         max_per_tenant=settings.attachments_max_per_tenant,
-        on_purge=on_purge,
+        on_purge_report=on_purge_report,
     )
 
 

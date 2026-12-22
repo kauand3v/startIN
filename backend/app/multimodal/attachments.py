@@ -20,9 +20,12 @@ Storage is split in two:
 Every read filters on the tenant: an attachment of another tenant, an
 expired one and one that does not exist are the same ``404``. Expired
 attachments disappear from reads at once and are deleted by the purge
-(:meth:`AttachmentService.purge`), which also removes files whose row is
-gone (an upload interrupted between the two writes, or a deletion whose
-file removal failed) once they are older than an hour.
+(:func:`purge_attachments`), which also removes files whose row is gone (an
+upload interrupted between the two writes, or a deletion whose file removal
+failed) once they are older than an hour. The purge needs no attachment
+service: :meth:`AttachmentService.purge` runs it while ``ATTACHMENTS_ENABLED``
+is on, and :mod:`.maintenance` runs the same function, at startup and every
+hour, while it is off (it then never creates a table or a directory).
 
 Phase 7.2b records which runs used an attachment (``attachment_uses``:
 attachment, tenant, run, conversation, when). Deleting a conversation
@@ -30,9 +33,10 @@ deletes the attachments its runs used
 (:meth:`AttachmentService.delete_for_conversation`). A use row goes with its
 attachment (deleted, or expired and purged), so it is kept no longer than
 the image. A conversation deleted while this service is not built
-(``ATTACHMENTS_ENABLED`` off) leaves its uses behind: every startup removes
-them, and the attachments only deleted conversations used, with
-:mod:`.reconciliation` (which uses :meth:`AttachmentFiles.check_root`, never
+(``ATTACHMENTS_ENABLED`` off) leaves its uses behind: they are removed, with
+the attachments only deleted conversations used, by :mod:`.reconciliation`
+at startup and by :mod:`.maintenance` every hour while the service is not
+built (both use :meth:`AttachmentFiles.check_root`, never
 :meth:`AttachmentFiles.prepare`).
 """
 
@@ -50,6 +54,7 @@ import stat
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -57,6 +62,7 @@ from pydantic import BaseModel, Field
 
 from app.core.db import SQLiteDatabase
 from app.core.tenancy import validate_tenant_id
+from app.security.audit import AuditLog, AuditOutcome
 
 from .errors import MediaError, MediaUnavailableError
 from .images import ImageLimits, SanitizedImage, sanitize_image
@@ -98,6 +104,11 @@ _ID = re.compile(r"^[0-9a-f]{32}$")
 _CONVERSATION_ROUNDS = 5
 #: A file left without its row is removed once it is this old (seconds).
 ORPHAN_GRACE_SECONDS = 3600.0
+#: How often expired attachments are purged while the backend runs (seconds),
+#: whatever ``ATTACHMENTS_ENABLED`` says.
+PURGE_INTERVAL_SECONDS = 3600.0
+#: Expired attachments read per query by :func:`purge_attachments`.
+PURGE_BATCH_SIZE = 500
 _MAX_FILENAME_CHARS = 255
 
 
@@ -157,6 +168,10 @@ class AttachmentRegistry:
     def __init__(self, db: SQLiteDatabase):
         self._db = db
         db.executescript(SCHEMA)
+
+    @property
+    def database(self) -> SQLiteDatabase:
+        return self._db
 
     def add(self, record: AttachmentRecord) -> None:
         validate_tenant_id(record.tenant_id)
@@ -243,13 +258,6 @@ class AttachmentRegistry:
             "SELECT 1 FROM attachments WHERE tenant_id = ? AND id = ?", (tenant_id, attachment_id)
         )
         return row is not None
-
-    def expired(self, *, now: datetime, limit: int = 1000) -> builtins.list[tuple[str, str]]:
-        rows = self._db.query(
-            "SELECT tenant_id, id FROM attachments WHERE expires_at <= ? LIMIT ?",
-            (now.isoformat(), limit),
-        )
-        return [(row["tenant_id"], row["id"]) for row in rows]
 
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -354,18 +362,29 @@ class AttachmentFiles:
             return False
         return True
 
-    def entries(self) -> Iterator[tuple[str, str, float]]:
+    def entries(
+        self, on_error: Callable[[OSError], None] | None = None
+    ) -> Iterator[tuple[str, str, float]]:
         """``(tenant, name, mtime)`` of every regular file under the root's
-        tenant directories (links and other entries are skipped)."""
+        tenant directories (links and other entries are skipped). A file or
+        tenant directory that goes while it is listed (an upload renaming its
+        partial write, an attachment being deleted) is skipped. With
+        ``on_error``, a tenant directory that cannot be read is reported to it
+        and skipped, and the others are still listed; without, it raises."""
         with os.scandir(self.root) as tenants:
             for tenant in tenants:
                 if not tenant.is_dir(follow_symlinks=False):
                     continue
-                with os.scandir(tenant.path) as files:
-                    for entry in files:
-                        if entry.is_file(follow_symlinks=False):
-                            mtime = entry.stat(follow_symlinks=False).st_mtime
-                            yield tenant.name, entry.name, mtime
+                try:
+                    found = _files_of(tenant)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    if on_error is None:
+                        raise
+                    on_error(exc)
+                    continue
+                yield from found
 
     def remove_name(self, tenant_id: str, name: str) -> None:
         """Remove one entry found by :meth:`entries` (a file or a leftover
@@ -374,6 +393,22 @@ class AttachmentFiles:
             raise ValueError("invalid entry name")
         with self._dir(tenant_id, create=False) as tenant, contextlib.suppress(FileNotFoundError):
             os.unlink(name, dir_fd=tenant)
+
+
+def _files_of(tenant: os.DirEntry[str]) -> builtins.list[tuple[str, str, float]]:
+    """``(tenant, name, mtime)`` of the regular files of one tenant directory;
+    a file that goes between the listing and its ``stat`` is skipped."""
+    found = []
+    with os.scandir(tenant.path) as files:
+        for entry in files:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except FileNotFoundError:
+                continue
+            found.append((tenant.name, entry.name, mtime))
+    return found
 
 
 class AttachmentService:
@@ -387,6 +422,7 @@ class AttachmentService:
         max_per_tenant: int,
         clock: Callable[[], datetime] = _now,
         on_purge: Callable[[int], None] | None = None,
+        on_purge_report: Callable[[PurgeReport], None] | None = None,
     ):
         if retention <= timedelta(0):
             raise ValueError("retention must be positive")
@@ -400,6 +436,9 @@ class AttachmentService:
         self._clock = clock
         #: Told how many attachments and stray files a purge removed.
         self.on_purge = on_purge
+        #: Told what each purge did, failures included (replaces ``on_purge``
+        #: when set; see :func:`record_purge`).
+        self.on_purge_report = on_purge_report
 
     def now(self) -> datetime:
         return self._clock()
@@ -549,40 +588,235 @@ class AttachmentService:
         raise RuntimeError("attachments kept being added to the conversation while deleting it")
 
     def purge(self) -> int:
-        """Delete expired attachments and stray files. Returns how many
-        attachments and files were removed. Never raises for one entry."""
-        now = self.now()
-        removed = 0
-        while batch := self.registry.expired(now=now):
-            for tenant_id, attachment_id in batch:
-                self.registry.delete(tenant_id, attachment_id)
-                try:
-                    self.files.delete(tenant_id, attachment_id)
-                except (OSError, ValueError) as exc:
-                    logger.error("expired attachment file removal failed error=%s", _name(exc))
-                removed += 1
-        removed += self._remove_strays(now.timestamp())
-        if removed and self.on_purge is not None:
-            self.on_purge(removed)
-        return removed
+        """Delete expired attachments and stray files with
+        :func:`purge_attachments`. Returns how many attachments and files
+        were removed. Never raises for one entry."""
+        report = purge_attachments(self.registry.database, self.files, now=self.now())
+        if self.on_purge_report is not None:
+            self.on_purge_report(report)
+        elif report.removed and self.on_purge is not None:
+            self.on_purge(report.removed)
+        return report.removed
 
-    def _remove_strays(self, now: float) -> int:
-        removed = 0
+
+# The purge ----------------------------------------------------------------
+#
+# Used by AttachmentService.purge while ATTACHMENTS_ENABLED is on, and by
+# app.multimodal.maintenance while it is off: one expiry policy, whatever the
+# flags. It reads and deletes rows with SQL of its own (no AttachmentRegistry,
+# whose construction creates the tables) and touches files only through
+# AttachmentFiles, after check_root (never prepare).
+
+
+@dataclass
+class PurgeReport:
+    """What one purge did (see :func:`purge_attachments`)."""
+
+    #: Expired attachments deleted: file, row and uses.
+    expired: int = 0
+    #: Files under tenant directories with no row, older than an hour, removed.
+    strays: int = 0
+    #: Use rows removed: those of the expired attachments deleted, and uses
+    #: naming an attachment whose row is gone.
+    uses_removed: int = 0
+    #: Expired attachments kept for the next purge (their file could not be
+    #: removed), and stray files or directories that could not be removed or read.
+    failed: int = 0
+    #: Why nothing was attempted (``"unsafe_root"``), if so.
+    skipped: str | None = None
+
+    @property
+    def removed(self) -> int:
+        """Attachments and files removed (what :meth:`AttachmentService.purge` returns)."""
+        return self.expired + self.strays
+
+
+# A use that names an attachment of its tenant whose row is gone (a run
+# admitted while the attachment was being deleted or purged).
+_DANGLING_USES = (
+    "DELETE FROM attachment_uses WHERE NOT EXISTS (SELECT 1 FROM attachments "
+    "WHERE attachments.id = attachment_uses.attachment_id "
+    "AND attachments.tenant_id = attachment_uses.tenant_id)"
+)
+
+
+def purge_attachments(
+    db: SQLiteDatabase,
+    files: AttachmentFiles,
+    *,
+    now: datetime,
+    batch_size: int = PURGE_BATCH_SIZE,
+) -> PurgeReport:
+    """Delete the attachments expired at ``now`` and the stray files, whatever
+    the feature flags. The database is the source of truth:
+
+    - An attachment is **expired** when its ``expires_at`` (set at upload, never
+      changed) is at or before ``now``: its file is removed, then its row and
+      every use of it, in one transaction. A file that cannot be removed keeps
+      the rows, so the next purge tries again; a database failure after the file
+      went leaves rows without a file, which the next purge deletes (a missing
+      file counts as removed). Attachments that have not expired are never
+      touched, whoever uses them.
+    - Uses that name an attachment whose row is gone are removed.
+    - A **stray** file is one under a tenant directory, older than
+      :data:`ORPHAN_GRACE_SECONDS`, whose name is not the id of a row of that
+      tenant (expired or not): an upload interrupted between its two writes, a
+      deletion whose file removal failed, a partial write.
+
+    Without an ``attachments`` table (attachments never enabled on this
+    database) it does nothing. The root is checked first, without creating or
+    changing it: one that must not be used (a link, not a directory, a shared
+    directory) stops the purge and keeps every row (``skipped``); one that does
+    not exist holds no file, so only rows are removed. Never raises for one
+    entry; a database error is raised (what was committed stays done)."""
+    report = PurgeReport()
+    tables = attachment_tables(db)
+    if "attachments" not in tables:
+        return report
+    uses = "attachment_uses" in tables
+    try:
+        root_exists = files.check_root()
+    except ValueError as exc:
+        logger.error(
+            "expired attachments were not purged, the attachment directory must not be "
+            "used (retried at the next purge): %s",
+            exc,
+        )
+        report.skipped = "unsafe_root"
+        return report
+    after = ("", "")
+    while batch := _expired(db, now=now, after=after, limit=batch_size):
+        for expires_at, tenant_id, attachment_id in batch:
+            _expire_one(
+                db, files if root_exists else None, report, (tenant_id, attachment_id), now, uses
+            )
+            after = (expires_at, attachment_id)
+    if uses:
+        report.uses_removed += db.execute(_DANGLING_USES)
+    if root_exists:
+        _remove_strays(db, files, report, now.timestamp())
+    return report
+
+
+def record_purge(audit: AuditLog | None, report: PurgeReport, *, actor: str) -> None:
+    """Audit a purge as ``attachment.expired`` (counts only, never ids, names
+    or paths): ``success`` with ``count`` when it removed something, ``failure``
+    with ``failed`` and ``skipped`` when something was left for the next purge.
+    Nothing when it found nothing to do."""
+    failed = bool(report.failed or report.skipped)
+    if audit is None or not (report.removed or failed):
+        return
+    details: dict[str, object] = {"count": report.removed}
+    if report.failed:
+        details["failed"] = report.failed
+    if report.skipped:
+        details["skipped"] = report.skipped
+    audit.record(
+        "attachment.expired",
+        actor=actor,
+        outcome=AuditOutcome.FAILURE if failed else AuditOutcome.SUCCESS,
+        details=details,
+    )
+
+
+def attachment_tables(db: SQLiteDatabase) -> set[str]:
+    """Which of ``attachments`` and ``attachment_uses`` exist (read without
+    creating them)."""
+    rows = db.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        "AND name IN ('attachments', 'attachment_uses')"
+    )
+    return {row["name"] for row in rows}
+
+
+def _expired(
+    db: SQLiteDatabase, *, now: datetime, after: tuple[str, str], limit: int
+) -> builtins.list[tuple[str, str, str]]:
+    """``(expires_at, tenant, id)`` of attachments expired at ``now``, in
+    ``(expires_at, id)`` order (the expiry index bounds each batch), after
+    ``after`` (a row the purge had to keep is not read again in the same purge)."""
+    rows = db.query(
+        "SELECT expires_at, tenant_id, id FROM attachments WHERE expires_at <= ? "
+        "AND (expires_at, id) > (?, ?) ORDER BY expires_at, id LIMIT ?",
+        (now.isoformat(), *after, limit),
+    )
+    return [(row["expires_at"], row["tenant_id"], row["id"]) for row in rows]
+
+
+def _expire_one(
+    db: SQLiteDatabase,
+    files: AttachmentFiles | None,
+    report: PurgeReport,
+    key: tuple[str, str],
+    now: datetime,
+    uses: bool,
+) -> None:
+    tenant_id, attachment_id = key
+    # expires_at never changes, so an expired attachment cannot become live
+    # again: its file can go before the transaction (no lock held for it).
+    if files is not None:
         try:
-            entries = list(self.files.entries())
-        except FileNotFoundError:
-            return 0
-        for tenant_id, name, mtime in entries:
-            if now - mtime < ORPHAN_GRACE_SECONDS:
+            files.delete(tenant_id, attachment_id)
+        except (OSError, ValueError) as exc:
+            # Keep the rows: the next purge tries again.
+            logger.error(
+                "expired attachment not removed, kept for the next purge "
+                "tenant=%s attachment=%s error=%s",
+                tenant_id,
+                attachment_id,
+                _error_name(exc),
+            )
+            report.failed += 1
+            return
+    with db.transaction():
+        removed = db.execute(
+            "DELETE FROM attachments WHERE tenant_id = ? AND id = ? AND expires_at <= ?",
+            (*key, now.isoformat()),
+        )
+        if removed and uses:
+            report.uses_removed += db.execute(
+                "DELETE FROM attachment_uses WHERE tenant_id = ? AND attachment_id = ?", key
+            )
+    # No row: deleted meanwhile (with a conversation), and its uses with it.
+    report.expired += removed
+
+
+def _remove_strays(
+    db: SQLiteDatabase, files: AttachmentFiles, report: PurgeReport, now: float
+) -> None:
+    def unreadable(exc: OSError) -> None:
+        # One tenant directory: the others are still swept.
+        logger.error(
+            "stray attachment files of a tenant could not be listed error=%s", _error_name(exc)
+        )
+        report.failed += 1
+
+    try:
+        entries = builtins.list(files.entries(on_error=unreadable))
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.error("stray attachment files could not be listed error=%s", _error_name(exc))
+        report.failed += 1
+        return
+    for tenant_id, name, mtime in entries:
+        if now - mtime < ORPHAN_GRACE_SECONDS:
+            continue
+        try:
+            if is_attachment_id(name) and _row_exists(db, tenant_id, name):
                 continue
-            try:
-                if is_attachment_id(name) and self.registry.exists(tenant_id, name):
-                    continue
-                self.files.remove_name(tenant_id, name)
-                removed += 1
-            except (OSError, ValueError) as exc:
-                logger.error("stray attachment file removal failed error=%s", _name(exc))
-        return removed
+            files.remove_name(tenant_id, name)
+            report.strays += 1
+        except (OSError, ValueError) as exc:
+            logger.error("stray attachment file removal failed error=%s", _name(exc))
+            report.failed += 1
+
+
+def _row_exists(db: SQLiteDatabase, tenant_id: str, attachment_id: str) -> bool:
+    row = db.query_one(
+        "SELECT 1 FROM attachments WHERE tenant_id = ? AND id = ?", (tenant_id, attachment_id)
+    )
+    return row is not None
 
 
 def _name(exc: BaseException) -> str:
@@ -592,3 +826,7 @@ def _name(exc: BaseException) -> str:
 def _errno_name(exc: OSError) -> str:
     code = errno.errorcode.get(exc.errno or 0)
     return f"{type(exc).__name__}({code})" if code else type(exc).__name__
+
+
+def _error_name(exc: BaseException) -> str:
+    return _errno_name(exc) if isinstance(exc, OSError) else _name(exc)
