@@ -10,7 +10,7 @@ stages, each behind its own approval:
 | 7.2a Image attachments | Upload, sanitisation and storage of images with retention (no model input yet) | Implemented, off by default (`ATTACHMENTS_ENABLED`) |
 | 7.2b Images for models | Runs given image attachments: the four adapters, a table of models that see images, notice and consent | Implemented, off by default (`IMAGE_INPUT_ENABLED`) |
 | Image run containment | Approval of tool calls in runs that involve images, provenance in approvals, the scope of reviews, a renewed notice | Implemented, applies whenever images are involved |
-| Image screening (OCR) | Checking the text inside images before a model sees it | Approved in principle, not implemented (see [the design decision](multimodal-guardian-reviewer.md)) |
+| Image screening (OCR) | Checking the text inside images before a model sees it | Approved in principle, not implemented (see [the design decision](multimodal-guardian-reviewer.md) and the [comparison of OCR engines](ocr-benchmark.md)) |
 | 7.3 Documents | Document ingestion and understanding | Planned, not started |
 | Multimodal workflows | Agents, tools, memory and orchestration with media | Planned |
 

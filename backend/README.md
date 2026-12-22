@@ -85,6 +85,7 @@ a fake process, LLMs are scripted, and clocks are controllable.
 | `app/integrations/slack/` | Partial | Slack client, tools, mentions, approval buttons, request signature verification. |
 | `app/security/` | Functional | API keys, RBAC (4 fixed roles), tenant permissions, audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
 | `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
+| `benchmarks/ocr/` | Not shipped | Comparison of OCR engines for the proposed image screening. Not part of the package or the Docker image. |
 
 `tests/test_package_layout.py` keeps that layout in place.
 
@@ -589,6 +590,7 @@ shows error details.
 | `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
+| `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening (not implemented). |
 | `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |
 | `../integrations/slack/README.md` | Slack app setup and security notes. |
 | `../prototypes/README.md` | Earlier prototypes kept for reference. |

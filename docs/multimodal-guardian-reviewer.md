@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | **Approved** by the owner on 2026-12-22 (D1 to D10, D5 with a change: section 7). **Step 1 of section 6 is implemented** (containment and transparency). Steps 2 to 4 (OCR spike, screening, the Reviewer's text input) are not started: nothing here reads the text inside an image before a model does. |
+| Status | **Approved** by the owner on 2026-12-22 (D1 to D10, D5 with a change: section 7). **Step 1 of section 6 is implemented** (containment and transparency). **Step 2 (OCR spike) is done**: the owner chose RapidOCR ([results](ocr-benchmark.md)). Steps 3 and 4 (screening, the Reviewer's text input) are not started: nothing here reads the text inside an image before a model does. |
 | Date | 2026-12-21, updated 2026-12-22 |
 | Baseline | `main` at `d905b18` (Phases 1 to 6, Phases 7.0 to 7.2b, PRs #20 and #21) |
 | Deciders | The project owner |
@@ -340,8 +340,8 @@ providers' published rules, not measurements.
 | Step | Scope | Status |
 | --- | --- | --- |
 | 1 | Containment and transparency (T1, T2, T3, R0 marking, notice) | **Implemented** |
-| 2 | OCR spike | Approved in principle (D2), not started |
-| 3 | Screening (G1) | Decided (D3, D4, D7), not started: depends on Step 2 |
+| 2 | OCR spike | Measured: [Tesseract and RapidOCR compared](ocr-benchmark.md), RapidOCR chosen by the owner |
+| 3 | Screening (G1) | Decided (D3, D4, D7), not started |
 | 4 | The Reviewer's text input (R1) | May follow Step 3 (D9), not started |
 
 Each step is a separate pull request with the tests listed. None changes
@@ -379,7 +379,8 @@ text). **Implemented**, as follows:
   golden and engine tests); provenance in API and Slack payloads; notice
   version changes; OpenAPI unchanged with the flags off.
 
-**Step 2: OCR spike** (not started; no product change). Compare candidate engines (for
+**Step 2: OCR spike** (done, no product change; results in
+[ocr-benchmark.md](ocr-benchmark.md)). Compare candidate engines (for
 example Tesseract and RapidOCR, both Apache-2.0 according to their projects;
 to be checked again at adoption) on a synthetic corpus: screenshots with
 each credential format of `SECRET_PATTERNS`, in English and Portuguese, at
@@ -418,7 +419,7 @@ All approved, D5 with a change. "Where" says which step carries each out.
 | # | Decision | Outcome | Where |
 | --- | --- | --- | --- |
 | D1 | The Guardian never calls a model, for images as for text (rejects G3) | Approved: deterministic and rule-based | In force |
-| D2 | A local OCR engine and its language data in the backend image (engine chosen after the Step 2 spike); which languages | Approved in principle: benchmark Tesseract and RapidOCR in a separate pull request | Step 2, not started |
+| D2 | A local OCR engine and its language data in the backend image (engine chosen after the Step 2 spike); which languages | Approved in principle: benchmark Tesseract and RapidOCR in a separate pull request. **RapidOCR chosen** on 2026-12-22, for English and Portuguese | Step 2, [done](ocr-benchmark.md) |
 | D3 | What screening does with findings: block on credentials and blocked patterns, or record only | Approved: block the image | Step 3, not started |
 | D4 | Whether a person may override a screening finding and send the image anyway | Approved: no manual override | Step 3, not started |
 | D5 | Read tools in runs with images: unchanged, approval required, or denied | **Changed.** The recommendation was to leave them unchanged. Decided: sensitive reads and unclassified tools need approval; reads explicitly classified as low risk may stay automatic | Step 1, implemented |
@@ -444,8 +445,9 @@ All approved, D5 with a change. "Where" says which step carries each out.
 - **Run retention.** Results describing images are kept like every run,
   because runs cannot be deleted. That decision belongs to run retention,
   not to this design.
-- **Measured accuracy.** All statements about OCR here are qualitative until
-  the Step 2 spike measures them.
+- **Measured accuracy.** The Step 2 spike measured it on synthetic images only
+  ([results](ocr-benchmark.md#limits-of-these-figures)). Recall on real
+  screenshots and photos is not known.
 
 ## 9. Relation to Phase 7.3 (not started)
 
