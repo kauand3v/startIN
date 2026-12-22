@@ -14,7 +14,7 @@
 | **What it is** | Docker Compose definitions, env examples, secret layout, smoke tests and CI wiring for startIN. |
 | **Stacks** | `compose/docker-compose.yml` (development: backend, frontend, Qdrant, Redis, Postgres, optional Ollama) and `compose/docker-compose.prod.yml` (production: released images, secrets from files, Redis and Qdrant behind credentials). |
 | **Prerequisites** | Docker Engine + Docker Compose v2. Production stack needs Compose **2.24+**. |
-| **Phase 7** | Multimodal flags (`MULTIMODAL_ENABLED`, `VOICE_ENABLED`, `ATTACHMENTS_ENABLED`, `IMAGE_INPUT_ENABLED`) exist in the backend and are **off by default**. They are not pre-wired in these stacks; see `docs/multimodal.md`. |
+| **Phase 7** | Multimodal flags (`MULTIMODAL_ENABLED`, `VOICE_ENABLED`, `ATTACHMENTS_ENABLED`, `IMAGE_INPUT_ENABLED`) exist in the backend and are **off by default**. The production stack passes them from `production.env` (no example lines yet); the development stack does not pass them to the backend. See `docs/multimodal.md`. |
 | **Maturity** | Same as the product: pre-alpha, Phase 1–6 scopes. No release tag has been pushed yet. |
 
 ## Table of contents
@@ -38,7 +38,8 @@
 | `compose/docker-compose.prod.yml` | Production: released images, secrets from files, Redis and (with `--profile knowledge`) Qdrant behind credentials. See `docs/deployment.md`. |
 | `compose/production.env.example` | Backend settings for the production stack. Copy to `production.env` (not committed). |
 | `compose/secrets/` | Secret files for the production stack (only its README is committed). |
-| `compose/smoke-test.sh`, `compose/prod-smoke-test.sh` | Smoke tests of both stacks, exercised in CI. |
+| `compose/smoke-test.sh`, `compose/prod-smoke-test.sh` | Smoke tests of the two stacks, run in CI. The production one follows the restore procedure of [docs/deployment.md](../docs/deployment.md#restoring). |
+| `compose/wait-for-health.sh` | Waits, with a bound, until Docker reports a container's health (for example Redis `healthy`); used by the restore runbook and the production smoke test. |
 | `compose/config/` | Mounted read-only at `/config` in the backend: put `tools.json` here (tools and connectors, Phase 4). |
 | `compose/connectors.env.example` | Secrets of REST connectors. Copy to `connectors.env` (not committed). |
 | `../backend/Dockerfile` | FastAPI image (`uvicorn app.main:app`, port 8000, non-root, healthcheck on `/health`, up to 10 s to finish open requests on shutdown). |
@@ -110,8 +111,11 @@ The backend exposes additional flags not wired into these Compose files by
 default — e.g. `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED`, `METRICS_ENABLED`,
 `MULTIMODAL_ENABLED`, `VOICE_ENABLED`, `ATTACHMENTS_ENABLED`,
 `IMAGE_INPUT_ENABLED`, `SANDBOX_ENABLED`. Set them in
-`infrastructure/compose/.env` (dev) or `production.env` (prod). For Phase 7
-detail see `docs/multimodal.md`.
+`infrastructure/compose/.env` (dev) or `production.env` (prod). The development
+stack passes only the variables listed in `docker-compose.yml`, which do not
+include the four Phase 7 flags, so multimodal can be tried there only by adding
+them to that file; the production stack passes all of `production.env`. For
+Phase 7 detail see `docs/multimodal.md`.
 
 ## Shutdown behavior
 
@@ -139,7 +143,7 @@ Requirements and defaults:
 - Redis requires a password; Qdrant (with `--profile knowledge`) requires an API key.
 - Backend and Control Center listen on `127.0.0.1` only — put a TLS-terminating reverse proxy in front.
 - Images come from GHCR (`ghcr.io/kauand3v/koreai-backend:<version>`, `ghcr.io/kauand3v/koreai-frontend:<version>`).
-- `--wait` returns once the backend answers `GET /ready`.
+- `--wait` returns once Docker reports every container healthy. The backend's healthcheck is `GET /ready` (which passes when `degraded` too); if Redis is reported unhealthy, `--wait` fails at once even though the backend runs. See [docs/deployment.md](../docs/deployment.md#troubleshooting).
 - No Ollama in the prod stack: use a hosted provider or point `OLLAMA_BASE_URL` at your own server.
 - Run **one backend replica per SQLite database**; multi-replica needs PostgreSQL persistence (planned).
 - The sandbox (`sandbox.run_python`) needs Docker + gVisor on the host and is **not available inside the Compose backend container**.
@@ -189,8 +193,9 @@ secret rotation, monitoring, scaling limits) is `docs/deployment.md`.
   which is compatible with Kubernetes secrets, but that is a separate effort.
 - No CPU or memory sizing benchmarks have been published for either stack.
 - Streaming (SSE/WebSocket) is not part of the current stacks; clients poll.
-- Phase 7 multimodal flags exist in the backend, off by default; no Compose
-  pre-wiring or example env is provided yet.
+- Phase 7 multimodal flags exist in the backend, off by default. The
+  development stack does not pass them, and `production.env.example` has no
+  lines for them yet.
 
 ## Further documentation
 

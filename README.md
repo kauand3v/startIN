@@ -6,7 +6,7 @@
 
 Plan with specialised agents · Ground answers in your documents · Act through approved tools · Audit every step
 
-[![CI](https://github.com/kauand3v/KoreAI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kauand3v/KoreAI/actions/workflows/ci.yml)
+[![CI](https://github.com/kauand3v/startIN/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kauand3v/startIN/actions/workflows/ci.yml)
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange)
 ![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue)
 ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)
@@ -25,11 +25,12 @@ Plan with specialised agents · Ground answers in your documents · Act through 
 | | |
 |---|---|
 | **What it is** | A self-hostable platform that turns an objective into a plan, runs it with specialised AI agents, grounds their answers in tenant documents, lets them act only through governed tools, and records every step. |
-| **Maturity** | **Pre-alpha**, version `0.1.0`. The core platform is implemented and covered by automated tests. No release has been published yet. See [Current maturity](#current-maturity). |
+| **Maturity** | **Pre-alpha**, version `0.1.0`. Phases 1 to 6 (the core platform) are complete and covered by automated tests. Phase 7 (multimodal) has delivered stages 7.0 to 7.2b, all off by default. No release has been published yet. See [Current maturity](#current-maturity). |
 | **Backend** | Python 3.11+, FastAPI, Pydantic. One process, with an asynchronous orchestration engine. |
 | **Model providers** | Ollama, OpenAI (and OpenAI-compatible endpoints), Anthropic, Google Gemini. Per-agent model chains with fallback and circuit breakers. |
 | **Data** | SQLite as the system of record, Qdrant for document vectors, and Redis or in-process memory as a cache. |
 | **Interfaces** | REST API (OpenAPI docs at `/docs`), Slack (mentions and approval buttons), and the Control Center web app, which currently shows backend health only. |
+| **Multimodal (off by default)** | Audio upload and transcription, image attachments, and images as input to the agents' models (`IMAGE_INPUT_ENABLED`), each behind its own flag. See [Multimodal](#multimodal-phase-7-off-by-default). |
 | **Governance** | Per-tenant API keys, four fixed roles, tenant isolation, a rule-based Guardian, human approval for write actions, a gVisor code sandbox and an append-only audit log. |
 | **Delivery** | Docker Compose stacks for development and production, plus a tag-triggered release workflow that publishes images to GHCR with an SBOM and build provenance. |
 | **Quality gates** | Every pull request runs lint, tests, type checks and builds, and smoke-tests both Compose stacks. |
@@ -92,15 +93,13 @@ startIN is the product name. The source code still uses its original technical i
 
 | Identifier | Value in the repository |
 |---|---|
-| GitHub repository | `kauand3v/KoreAI` |
+| GitHub repository | `kauand3v/startIN` (renamed from `kauand3v/KoreAI`; GitHub redirects the old address) |
 | Python package / npm package | `koreai-backend` / `koreai-frontend` |
 | Container images | `ghcr.io/kauand3v/koreai-backend`, `ghcr.io/kauand3v/koreai-frontend` |
 | Service name in `/health` and default `APP_NAME` | `koreai-backend` / `KoreAI` |
 | Default SQLite file, Qdrant collection, cache key prefix | `koreai.db`, `koreai_chunks`, `koreai` |
 | API key prefix and Prometheus metric prefix | `kai_`, `koreai_` |
 | Slack app manifest name | `KoreAI` (`integrations/slack/manifest.json`) |
-
-The file `KoreAI_ Emblema.webp` at the repository root is an earlier brand asset. It is not part of the startIN identity.
 
 ---
 
@@ -149,6 +148,7 @@ Write actions that agents request, such as posting to Slack or updating a CRM re
 - Traces, metrics, and token and cost accounting.
 - Cancel and resume for runs, automatic retries after provider outages, and graceful shutdown.
 - Online SQLite backups, production Compose stack and release pipeline.
+- Multimodal input, each part off by default: audio transcription, sanitised image attachments with a retention period, and images given to the agents' models after the caller accepts a processing notice.
 
 ### Reference use case: document intelligence
 
@@ -158,7 +158,8 @@ The first scenario used to shape and validate the platform is document analysis,
 
 startIN is **pre-alpha**:
 
-- **Built and tested:** the backend core, meaning orchestration, agents, knowledge, memory, tools, approvals, Slack, security, observability, routing, caching and reliability. All of it is covered by automated tests that run in CI.
+- **Built and tested:** the backend core of Phases 1 to 6, meaning orchestration, agents, knowledge, memory, tools, approvals, Slack, security, observability, routing, caching and reliability. All of it is covered by automated tests that run in CI.
+- **Built and tested, off by default:** the Phase 7 multimodal stages 7.0 (foundation), 7.1 (voice), 7.2a (image attachments) and 7.2b (images for models). They have known limitations (see [Multimodal limitations](#multimodal)), and 7.3 (documents as input) has not started.
 - **Scripted and smoke-tested in CI:** the production Compose stack.
 - **Not yet in place:** no version tag or release has been published, and no production deployment is documented. The Control Center shows backend health only. Several enterprise capabilities are planned (see [Roadmap](#roadmap) and [Limitations](#limitations)).
 
@@ -196,6 +197,7 @@ flowchart LR
         KN["Knowledge service<br/>ingestion · retrieval · citations"]
         MR["Model router<br/>routes · fallback · breakers · cache"]
         OBS["Observability<br/>traces · metrics · usage · audit"]
+        MM["Multimodal (off by default)<br/>audio · image attachments<br/>notices and consent"]
     end
 
     subgraph Data["Data services"]
@@ -235,6 +237,11 @@ flowchart LR
     TL --> SQL
     AUTH --> SQL
     OBS --> SQL
+    API --> MM
+    ORCH -->|"run images"| MM
+    MM --> SQL
+    MM --> FS[("Attachment files<br/>ATTACHMENTS_DIR")]
+    MM -->|"speech-to-text"| LLM
 ```
 
 Signed Slack requests skip API-key authentication. Each one is verified against the Slack signing secret instead.
@@ -255,6 +262,7 @@ Signed Slack requests skip API-key authentication. Each one is verified against 
 | **Security** | `app/security/` | API keys and authentication, roles, tenant permissions, audit log, secret handling, code sandbox and the operator CLI. |
 | **Observability** | `app/observability/` | Request middleware, run traces, Prometheus metrics, and the token and cost ledger. |
 | **Core services** | `app/core/` | Settings, logging, the SQLite helper, tenant ids, outbound address checks, the cache, readiness and shutdown, and backups. |
+| **Multimodal** | `app/multimodal/`, `app/api/routes/{audio,attachments,vision}.py`, `app/api/image_runs.py`, `app/orchestration/images.py` | Phase 7, off by default. Media validation, temporary media storage, speech-to-text, image sanitisation and attachment storage with retention, processing notices and consent, media usage, the checks on runs given images, and the startup reconciliation of attachments of deleted conversations. |
 | **Control Center** | `frontend/` | Next.js app with a backend health overview and a server-side health proxy. |
 
 ### Request lifecycle
@@ -319,7 +327,7 @@ Tasks move from `pending` to `running`, and then to `succeeded` or `failed`. A t
 
 ### How the components interact
 
-- **Feature flags shape the process.** `RUNS_API_ENABLED` mounts the runs, audit, usage and Slack routers and opens the SQLite database. `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED` and `TOOLS_ENABLED` add their services and routers, and each requires the runs API. Invalid combinations stop the backend at startup.
+- **Feature flags shape the process.** `RUNS_API_ENABLED` mounts the runs, audit, usage and Slack routers and opens the SQLite database. `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED`, `TOOLS_ENABLED` and `MULTIMODAL_ENABLED` add their services and routers, and each requires the runs API. The multimodal stages add their own flags on top (see [Feature-flag dependencies](#feature-flag-dependencies)). Invalid combinations stop the backend at startup.
 - **Configuration is validated at startup.** Unknown model routes, providers without credentials, invalid tools files, grants that match nothing, and tenant permission files that name unknown agents or tools all prevent startup instead of failing later.
 - **One Guardian instance** serves the orchestrator, the tool executor and the model router. Answers the Guardian would block are never cached.
 - **The model router is shared.** Each agent, the Planner and the Reviewer get a client bound to their own route, so `MODEL_ROUTES` can give each one a different model chain.
@@ -432,8 +440,22 @@ Each capability is classified by what the code does today:
 | Control Center: backend health overview | **Partial** | Health status only. No run, document or approval screens. |
 | Control Center: `/dashboard` | **Experimental** | Earlier prototype with simulated data. Not connected to the backend. |
 | Go gateway prototype | **Experimental** | Evaluated and not adopted ([evaluation](docs/go-gateway-evaluation.md)). |
-| Multimodal capabilities (Phase 7) | **In progress** | Foundation only. No user-facing multimodal feature yet. |
 | PostgreSQL persistence, multiple backend replicas | **Planned** | |
+
+### Multimodal (Phase 7, off by default)
+
+Every multimodal stage is off unless its flag is set, and each flag needs the one before it (see [Feature-flag dependencies](#feature-flag-dependencies)). With the flags off, the routes do not exist and the API is unchanged, except for the optional `attachments` field described below.
+
+| Capability | Status | Notes |
+|---|---|---|
+| Multimodal foundation (7.0): media validation, temporary media storage, consent records, media usage | **Functional** | `MULTIMODAL_ENABLED`. Adds no route by itself. Adds the optional `media_storage` readiness check. |
+| Audio upload and transcription (7.1) | **Partial** | `VOICE_ENABLED` and `STT_MODEL`. REST upload of a recorded file, transcript returned in the response and not stored. OpenAI speech-to-text is the only adapter. No streaming or real-time voice. |
+| Image attachments (7.2a): upload, sanitisation, storage, retention | **Functional** | `ATTACHMENTS_ENABLED`. Images are decoded, stripped of metadata, reduced and re-encoded. Kept `ATTACHMENTS_RETENTION_DAYS` (7) and purged hourly while the flag is on. Uploading sends an image to no model. |
+| Images as model input (7.2b) | **Partial** | `IMAGE_INPUT_ENABLED`. Runs name attachment ids; the caller must accept the image processing notice first. Only models that can see images receive them. The Guardian does not inspect images and the Reviewer sees labels only (see [Multimodal limitations](#multimodal)). |
+| Removal of attachments of deleted conversations at startup | **Functional** | Runs at every startup with the runs API on, whatever the multimodal flags. |
+| Documents as input (7.3) | **Planned** | Not started. |
+
+The full description, with every setting, error code and retention rule, is in [docs/multimodal.md](docs/multimodal.md).
 
 ---
 
@@ -449,8 +471,8 @@ Each capability is classified by what the code does today:
 | **Developer** | LLM specialist | Writes, explains and reviews code. It never executes code itself. Code runs only through the sandbox tool, and only when granted. | `developer` |
 | **Creative** | LLM specialist | Drafts, summaries, reports and other written output. | `creative` |
 | **Browser** | LLM with a safe fetcher | Fetches the pages named in its task, from allowlisted domains, and extracts the requested data. Off unless `BROWSER_ALLOWED_DOMAINS` is set. | `browser` |
-| **Reviewer** | LLM | Checks the final result against the objective, and checks cited claims against their passages. Returns `approved`, `summary` and `issues`. | `reviewer` |
-| **Guardian** | Rule-based, no LLM | Enforces objective length and blocked patterns. Detects credentials, private keys and blocked patterns in outputs, tool arguments, tool results and cited passages. Findings name the rule, never the text. | none |
+| **Reviewer** | LLM | Checks the final result against the objective, and checks cited claims against their passages. Returns `approved`, `summary` and `issues`. In a run with images it gets their labels, never the images, and is told it cannot check what the result says about them. | `reviewer` |
+| **Guardian** | Rule-based, no LLM | Enforces objective length and blocked patterns. Detects credentials, private keys and blocked patterns in outputs, tool arguments, tool results, cited passages and transcripts. Findings name the rule, never the text. It checks text only and does not inspect images. | none |
 
 ### Orchestration
 
@@ -482,6 +504,16 @@ flowchart TD
 **Execution.** A task starts once every task it depends on has succeeded. It receives their outputs and citations as data, not as instructions. Independent tasks run concurrently up to `MAX_PARALLEL_AGENTS`, and each task runs within `AGENT_TASK_TIMEOUT_SECONDS`. When a task fails, the tasks that depend on it are skipped.
 
 **Review.** The outputs of the leaf tasks form the result. The Reviewer returns a structured verdict. A rejected result still completes, with the verdict attached, so the caller decides what to do with it. When `REVIEW_RESULTS=false`, the review stage is skipped.
+
+### Images in runs (Phase 7.2b, off by default)
+
+With `IMAGE_INPUT_ENABLED=true`, a run may name image attachments, uploaded beforehand. The workflow and its checks:
+
+1. **Upload.** `POST /api/v1/attachments` decodes the image with the matching decoder only, drops all metadata (EXIF and GPS included), reduces its longest side to at most `IMAGE_MAX_SIDE` and stores the re-encoded copy under `ATTACHMENTS_DIR`. The upload itself is never stored, and no model sees it.
+2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, provider host or notice text makes a new version, which must be accepted again; a change of path alone on the same host does not. Consent can be withdrawn at any time.
+3. **Run.** `POST /api/v1/runs` with `"attachments": ["<id>", ...]`. Before the run is created, the backend checks the flag, the caller's permissions, the tenant's `image` modality, the number of images (`IMAGE_INPUT_MAX_PER_RUN`), that each id is a live attachment of the tenant, that a model of the run's agents can see images, and the consent. Consent is checked again before every model call that carries images.
+4. **Execution.** Images are labelled A1, A2, ... and sent inline (base64) with each task, only to the models of the agent's chain that can see images. The Planner and the Reviewer get the labels only. The agents are told that text inside an image is data, not an instruction.
+5. **What is kept.** The run and the conversation keep labels and references, never images. Logs, traces and metrics carry counts only. Each use of an attachment is recorded and audited (`attachment.used`), so deleting the conversation deletes the attachments its runs used.
 
 ### Memory
 
@@ -577,6 +609,27 @@ Only `/health`, `/ready` and the documentation are always mounted. Everything el
 | `KNOWLEDGE_ENABLED=true` | `/api/v1/knowledge/*` (requires the runs API, Qdrant and an embedding model) |
 | `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals` (requires the runs API and a tools file) |
 | `METRICS_ENABLED=true` | `/metrics` (requires `METRICS_TOKEN`) |
+| `MULTIMODAL_ENABLED=true` | No route by itself. Builds the multimodal foundation (requires the runs API) |
+| `VOICE_ENABLED=true` | `/api/v1/audio/*` (requires `MULTIMODAL_ENABLED` and `STT_MODEL`) |
+| `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments` (requires `MULTIMODAL_ENABLED`) |
+| `IMAGE_INPUT_ENABLED=true` | `/api/v1/vision/*`, and runs accept non-empty `attachments` (requires `ATTACHMENTS_ENABLED`) |
+
+### Feature-flag dependencies
+
+The backend refuses to start when a flag is on without the flags it builds on:
+
+```text
+RUNS_API_ENABLED
+├── MEMORY_ENABLED
+├── KNOWLEDGE_ENABLED      (also needs Qdrant and an embedding model)
+├── TOOLS_ENABLED          (also needs a tools file)
+└── MULTIMODAL_ENABLED
+    ├── VOICE_ENABLED      (also needs STT_MODEL)
+    └── ATTACHMENTS_ENABLED
+        └── IMAGE_INPUT_ENABLED
+```
+
+Image input therefore needs all four: `RUNS_API_ENABLED`, `MULTIMODAL_ENABLED`, `ATTACHMENTS_ENABLED` and `IMAGE_INPUT_ENABLED`. Turning `ATTACHMENTS_ENABLED` off therefore means turning `IMAGE_INPUT_ENABLED` off too, or the backend does not start. A tenant's `"modalities"` in the tenant permissions file can narrow media use further (`audio`, `image`).
 
 ### Authentication
 
@@ -604,7 +657,9 @@ Each role includes the permissions of the roles above it in the table:
 | Permission | `viewer` | `member` (default) | `approver` | `admin` |
 |---|:-:|:-:|:-:|:-:|
 | `runs:read`, `conversations:read`, `documents:read`, `tools:read` | ✓ | ✓ | ✓ | ✓ |
+| `attachments:read` | ✓ | ✓ | ✓ | ✓ |
 | `runs:write`, `conversations:write`, `documents:write` | | ✓ | ✓ | ✓ |
+| `attachments:write` | | ✓ | ✓ | ✓ |
 | `approvals:decide` | | | ✓ | ✓ |
 | `audit:read`, `usage:read` | | | | ✓ |
 
@@ -639,8 +694,19 @@ Each role includes the permissions of the roles above it in the table:
 | `POST` | `/api/v1/integrations/slack/events` | Slack signature | Slack Events API (mentions). |
 | `POST` | `/api/v1/integrations/slack/interactions` | Slack signature | Slack approval buttons. |
 | `GET` | `/metrics` | `Bearer <METRICS_TOKEN>` | Prometheus metrics. |
+| `GET` | `/api/v1/audio/notice` | `runs:read` | Audio processing notice and whether this key accepted it (`VOICE_ENABLED`). |
+| `POST` / `DELETE` | `/api/v1/audio/consent` | `runs:write` | Accept or withdraw the audio notice. |
+| `POST` | `/api/v1/audio/transcriptions` | `runs:write` | Upload a recorded audio file (`multipart/form-data`), get its transcript. |
+| `GET` | `/api/v1/audio/usage` | `usage:read` | Transcription minutes and cost. |
+| `POST` | `/api/v1/attachments` | `attachments:write` | Upload one image (`multipart/form-data`, field `file`). Returns `201` (`ATTACHMENTS_ENABLED`). |
+| `GET` | `/api/v1/attachments` | `attachments:read` | The tenant's live attachments, newest first. |
+| `GET` | `/api/v1/attachments/{attachment_id}` | `attachments:read` | One attachment's metadata. |
+| `GET` | `/api/v1/attachments/{attachment_id}/content` | `attachments:read` | The stored, sanitised image. |
+| `DELETE` | `/api/v1/attachments/{attachment_id}` | `attachments:write` | Delete it now. Returns `204`. |
+| `GET` | `/api/v1/vision/notice` | `attachments:read` | Image processing notice: version, models, text, and whether this key accepted it (`IMAGE_INPUT_ENABLED`). |
+| `POST` / `DELETE` | `/api/v1/vision/consent` | `runs:write` | Accept or withdraw the image notice. |
 
-Conversation, knowledge, audit and usage routes require a tenant. With the shared key, provide it in `X-Tenant-ID`. Each Slack endpoint answers `404` unless its Slack feature is configured.
+Conversation, knowledge, audit, usage and media routes require a tenant. With the shared key, provide it in `X-Tenant-ID`. Each Slack endpoint answers `404` unless its Slack feature is configured. The audio, attachment and vision routes exist only when their flags are on.
 
 ### Request and response examples
 
@@ -685,6 +751,7 @@ curl -X POST http://localhost:8000/api/v1/runs \
 - `objective` (required, non-empty).
 - `agent` (optional). Names one agent and skips planning.
 - `conversation_id` (optional). Requires `MEMORY_ENABLED`.
+- `attachments` (optional). Ids of image attachments to give the run, at most `IMAGE_INPUT_MAX_PER_RUN` distinct ones. The field is in the schema whatever the flags, empty by default. A non-empty list is refused with `422` unless `IMAGE_INPUT_ENABLED` is on. The run lists the images it was given as references (`label`, `id`, `media_type`, `width`, `height`).
 
 **Poll the run** with `GET /api/v1/runs/{id}` until `status` is `completed`, `failed` or `cancelled`. A completed run carries:
 
@@ -724,7 +791,7 @@ curl -X POST http://localhost:8000/api/v1/knowledge/search \
 
 ### Error handling
 
-Errors use FastAPI's standard body: `{"detail": "<message>"}`. Request validation errors return a list of field errors instead. Responses observed from the running backend:
+Errors use FastAPI's standard body: `{"detail": "<message>"}`. Request validation errors return a list of field errors instead. With `MULTIMODAL_ENABLED`, media refusals and failures also carry a stable `code` (`{"detail": "...", "code": "consent_required"}`), listed in [docs/multimodal.md](docs/multimodal.md#errors). Responses observed from the running backend:
 
 ```json
 {"detail": "missing or invalid API key"}
@@ -757,10 +824,12 @@ Every response carries `X-Request-ID` (kept from the request when valid) and `X-
 
 | Store | Technology | What it holds | Durability |
 |---|---|---|---|
-| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `documents` (registry), `conversations`, `conversation_messages`, `runs` (task memory) | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
+| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `documents` (registry), `conversations`, `conversation_messages`, `runs` (task memory). With the multimodal flags: `media_consents`, `media_usage`, `attachments` (metadata, no image data) and `attachment_uses`. | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
 | **Vector store** | Qdrant (REST) | One collection shared by all tenants (`koreai_chunks` by default). Cosine distance. Each payload holds the tenant, document, file name, page, text and embedding model. Keyword indexes on `tenant_id` (marked `is_tenant`) and `document_id`. | Rebuildable by uploading the documents again. Only used with `KNOWLEDGE_ENABLED`. |
 | **Cache** | Redis (`CACHE_BACKEND=redis`) or in-process LRU (`memory`) | Embeddings, cached for 7 days by default. Complete chat answers only when `LLM_CACHE_TTL_SECONDS` is above 0. | Ephemeral. Redis keeps nothing on disk in either Compose stack. |
-| **Process memory** | Python | Active run tasks, run state when task memory is off, circuit breakers, Prometheus counters. | Lost on restart. |
+| **Image attachments** | Files at `ATTACHMENTS_DIR/<tenant>/<id>` (`/data/attachments` in the production stack), private to the backend user | Sanitised copies of uploaded images (`ATTACHMENTS_ENABLED`). | Kept `ATTACHMENTS_RETENTION_DAYS` (7 by default), or until deleted. **Not** in the SQLite backup, which holds their rows only. |
+| **Temporary media** | `MEDIA_TMP_DIR` (an in-memory `tmpfs` in the production stack) | Uploaded audio while its request runs. | Removed when the request ends; leftovers after a crash are swept. |
+| **Process memory** | Python | Active run tasks, run state when task memory is off, circuit breakers, Prometheus counters. Images given to a run, while its tasks run. | Lost on restart. |
 | **PostgreSQL** | `postgres:16-alpine` (development stack only) | Nothing. The backend does not use it yet. | Planned for multi-replica persistence. |
 
 ### Document ingestion and retrieval
@@ -804,7 +873,13 @@ flowchart LR
 
 ### Retention
 
-There is no automatic retention policy. Conversations and documents can be deleted through the API. Runs, audit events and usage records cannot be deleted through the API.
+Image attachments are the only data with an automatic retention period:
+
+- An attachment expires `ATTACHMENTS_RETENTION_DAYS` (7) after upload and disappears from every read at once. A purge deletes expired rows and files at startup and then every hour, **only while `ATTACHMENTS_ENABLED` is on**. With the flag off, expired attachments stay on disk until it is on again.
+- Deleting a conversation deletes the attachments its runs used: at once while `ATTACHMENTS_ENABLED` is on, otherwise at the next backend startup, which removes them whatever the multimodal flags (with the runs API on).
+- Transcripts are returned to the caller and not stored, unless a client sends one as a run objective. Uploaded audio and images are not kept after their request, only the sanitised attachment copy.
+
+Everything else has no automatic retention policy. Conversations, documents and attachments can be deleted through the API. Runs, audit events and usage records cannot be deleted through the API. A run's result, which may describe an image, is kept like any run's result.
 
 ---
 
@@ -821,7 +896,7 @@ Security in startIN is enforced in code paths that are covered by tests. The con
 
 ### Tenant isolation
 
-- Runs, traces, conversations, documents, approvals and audit events are scoped to the authenticated tenant. Another tenant's data returns `404` or is not listed.
+- Runs, traces, conversations, documents, approvals, attachments, consents and audit events are scoped to the authenticated tenant. Another tenant's data returns `404` or is not listed.
 - Qdrant searches and deletes filter on the tenant, and the results are checked again.
 - Tools can belong to a tenant (for example, the Slack tools belong to `SLACK_TENANT_ID`). Such tools are refused to, and hidden from, other tenants' runs.
 - `RUNS_MAX_ACTIVE_PER_TENANT` keeps one tenant from using every run slot.
@@ -832,7 +907,12 @@ Security in startIN is enforced in code paths that are covered by tests. The con
 The Guardian is a rule-based checker that makes no model call, so a prompt cannot argue it out of a rule.
 
 - **Objectives.** It refuses objectives that are too long or that match operator-defined patterns, before any model is called.
-- **Outputs and data.** It drops task outputs, tool arguments, tool results and cited passages that contain credentials or private keys (AWS, GitHub, OpenAI, Anthropic, Slack and Google key formats) or blocked patterns.
+- **Outputs and data.** It drops task outputs, tool arguments, tool results and cited passages that contain credentials or private keys (AWS, GitHub, OpenAI, Anthropic, Slack and Google key formats) or blocked patterns. Audio transcripts go through the same checks before they are returned.
+- **Images.** It does not inspect images. An instruction or a credential written inside an image given to a run (7.2b) reaches the model unchecked. The model's output is still checked as text.
+
+### Media consent
+
+Before audio or images are sent to an external provider, the caller must accept the current processing notice of that modality. A notice names the models and, for images, the provider hosts. A different model chain, audio region, image provider host or notice text makes a new version that must be accepted again (`428 consent_required` until then). Pointing `OPENAI_STT_BASE_URL` elsewhere, or changing only the path of an image provider's URL, does not change the version: describe such a change in `AUDIO_NOTICE_EXTRA` or `IMAGE_NOTICE_EXTRA` so that callers accept again. Accepting and withdrawing are audited.
 
 ### Human approval
 
@@ -876,7 +956,7 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 
 ### Auditability and observability
 
-- **Audit log.** An append-only log in SQLite, also emitted as JSON lines on the `koreai.audit` logger. It records authentication failures, refusals, runs created, cancelled and resumed, limits hit, tool calls, approval decisions, document and conversation changes, and API key changes. Each event records the actor, tenant, outcome and request id. Objectives, tool arguments, results and document text are never stored in it.
+- **Audit log.** An append-only log in SQLite, also emitted as JSON lines on the `koreai.audit` logger. It records authentication failures, refusals, runs created, cancelled and resumed, limits hit, tool calls, approval decisions, document and conversation changes, API key changes and, with the multimodal flags, consent, transcription, attachment uploads, uses, deletions, expiry and reconciliation. Each event records the actor, tenant, outcome and request id. Objectives, tool arguments, results, document text, media, transcripts and file names are never stored in it.
 - **Traces.** Every run records spans for planning, tasks, each LLM call (provider, model, attempt, fallback and tokens), tool calls, document searches and the review.
 - **Metrics.** Prometheus metrics are protected by their own bearer token. Metric labels never contain tenant ids, run ids or user input.
 
@@ -892,6 +972,8 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 - The Browser agent checks addresses before connecting, so **DNS rebinding is not prevented**. The domain allowlist is the main control.
 - PDF parsing is bounded but runs inside the backend process, not in the sandbox.
 - Prompt injection is mitigated by prompts that tell agents to treat retrieved and tool data as data, and by the Guardian's pattern and credential checks. It is not eliminated.
+- Image input (7.2b, off by default) widens this: text inside an image is not checked by the Guardian, and the Reviewer cannot see the images it reviews a result about.
+- Image decoding (Pillow, restricted to the PNG, JPEG, WebP and GIF decoders, with a pixel limit) runs inside the backend process, not in the sandbox.
 - With the shared key, approval decisions record `shared-key`, which does not identify a person.
 - Slack users are not mapped to API keys or roles.
 - The sandbox time limits are not, on their own, a security boundary. Validate the host's Docker and gVisor installation independently.
@@ -901,12 +983,13 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 ## Project structure
 
 ```text
-KoreAI/
+startIN/
 ├── backend/                    startIN backend (FastAPI, Python package koreai-backend)
 │   ├── app/
 │   │   ├── main.py             App factory, service wiring, lifespan (startup, draining, shutdown)
 │   │   ├── api/                Routers (health, runs, audit, usage, conversations, knowledge,
-│   │   │                       tools and approvals, Slack, metrics) and auth/RBAC dependencies
+│   │   │                       tools and approvals, Slack, metrics, audio, attachments, vision),
+│   │   │                       auth/RBAC dependencies and the checks on runs given images
 │   │   ├── core/               Settings, logging, SQLite, tenancy, outbound checks, cache,
 │   │   │   │                   readiness and shutdown, backups
 │   │   │   └── llm/            Provider adapters, router, circuit breakers, embeddings, pricing
@@ -920,6 +1003,9 @@ KoreAI/
 │   │   ├── integrations/slack/ Slack client, tools, mentions, approval buttons, signatures
 │   │   ├── security/           API keys, auth, RBAC, tenant permissions, audit, secrets,
 │   │   │                       sandbox, operator CLI (python -m app.security)
+│   │   ├── multimodal/         Media validation, temporary storage, speech-to-text, image
+│   │   │                       sanitisation, attachments, notices and consent, media usage,
+│   │   │                       startup reconciliation (Phase 7, off by default)
 │   │   └── observability/      Request middleware, traces, Prometheus metrics, usage ledger
 │   ├── tests/                  pytest suite, including e2e tests against a real uvicorn server
 │   ├── tools.example.json      Example tools file (connectors, grants, approval overrides)
@@ -935,14 +1021,14 @@ KoreAI/
 ├── infrastructure/
 │   └── compose/                Development and production Compose stacks, env examples,
 │                               config/ for tools.json and tenants.json, secrets/ (not committed),
-│                               smoke tests run in CI
+│                               smoke tests run in CI, wait-for-health.sh (used by the runbook)
 ├── integrations/slack/         Slack app manifest and setup guide
 ├── docs/
 │   ├── deployment.md           Production runbook
+│   ├── multimodal.md           Phase 7 multimodal reference (settings, errors, retention)
 │   └── go-gateway-evaluation.md  Evaluation of the Go gateway prototype
 ├── prototypes/                 Earlier Python and Go prototypes, not used by the product
-├── .github/workflows/          ci.yml (quality gates), release.yml (images on GHCR)
-└── KoreAI_ Emblema.webp        Earlier brand asset, not part of the startIN identity
+└── .github/workflows/          ci.yml (quality gates), release.yml (images on GHCR)
 ```
 
 | Important file | Why it matters |
@@ -973,8 +1059,8 @@ KoreAI/
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/kauand3v/KoreAI.git
-cd KoreAI
+git clone https://github.com/kauand3v/startIN.git
+cd startIN
 ```
 
 ### 2a. Start the full stack with Docker Compose
@@ -1043,6 +1129,12 @@ The backend reads environment variables, plus an optional `.env` file in the dir
 | `KNOWLEDGE_ENABLED` | Documents, search and retrieval (needs Qdrant and an embedding model) | `false` |
 | `TOOLS_ENABLED` | Tools, approvals, Slack tools and the sandbox tool | `false` |
 | `METRICS_ENABLED` / `METRICS_TOKEN` | `GET /metrics` and its bearer token (32+ characters) | `false` / none |
+| `MULTIMODAL_ENABLED` | Multimodal foundation, needed by the three flags below (needs `RUNS_API_ENABLED`) | `false` |
+| `VOICE_ENABLED` | Audio upload and transcription (needs `MULTIMODAL_ENABLED` and `STT_MODEL`) | `false` |
+| `ATTACHMENTS_ENABLED` | Image attachments (needs `MULTIMODAL_ENABLED`) | `false` |
+| `IMAGE_INPUT_ENABLED` | Images as model input, with notice and consent (needs `ATTACHMENTS_ENABLED`) | `false` |
+
+> **Multimodal settings and the development stack.** The development Compose file passes only the variables it lists to the backend, and it lists none of the multimodal ones, so setting them in `infrastructure/compose/.env` has no effect there. Use them in `production.env` with the production stack, which passes that file as a whole, or run the backend by hand.
 
 **Models**
 
@@ -1142,6 +1234,22 @@ The backend reads environment variables, plus an optional `.env` file in the dir
 | `CACHE_KEY_PREFIX` / `CACHE_TIMEOUT_SECONDS` / `CACHE_MEMORY_MAX_ENTRIES` | Key prefix / operation timeout / in-memory size | `koreai` / `0.5` / `10000` |
 | `LLM_CACHE_TTL_SECONDS` / `EMBEDDING_CACHE_TTL_SECONDS` | Chat answer cache (`0` = off) / embedding cache | `0` / `604800` |
 
+**Multimodal** (all read only with `MULTIMODAL_ENABLED=true`; the complete list is in [docs/multimodal.md](docs/multimodal.md#configuration))
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `MEDIA_TMP_DIR` / `MEDIA_TMP_MAX_AGE_SECONDS` | Private temporary media directory (`/tmp` itself is refused) / age after which leftovers are swept | `/tmp/koreai-media` / `900` |
+| `MEDIA_MAX_ACTIVE` / `MEDIA_MAX_ACTIVE_PER_TENANT` | Media requests processed at once, in total / per tenant | `4` / `2` |
+| `STT_MODEL` / `STT_FALLBACK_MODELS` | Speech-to-text model chain (`openai/...` only) | none |
+| `AUDIO_MAX_BYTES` / `AUDIO_MAX_SECONDS` | Audio upload size / duration limits | `25000000` / `600` |
+| `IMAGE_MAX_BYTES` / `IMAGE_MAX_PIXELS` / `IMAGE_MAX_SIDE` | Image upload size / decoded pixels / longest stored side | `5000000` / `24000000` / `1568` |
+| `ATTACHMENTS_DIR` | Directory of the stored images | `attachments` next to `SQLITE_PATH` |
+| `ATTACHMENTS_RETENTION_DAYS` / `ATTACHMENTS_MAX_PER_TENANT` | Days an attachment is kept / attachments a tenant may keep | `7` / `1000` |
+| `IMAGE_INPUT_MAX_PER_RUN` | Images one run may be given (at most 20) | `5` |
+| `VISION_MODELS` | More models that can see images, e.g. `ollama/llava*` | none |
+| `AUDIO_NOTICE_EXTRA` / `IMAGE_NOTICE_EXTRA` | Text added to a processing notice (changes its version) | none |
+| `MEDIA_PRICES` | Prices per minute of audio, as JSON | none |
+
 **Control Center**
 
 | Variable | Purpose | Default |
@@ -1232,6 +1340,23 @@ curl -X POST localhost:8000/api/v1/approvals/<approval id>/approve "${H[@]}"    
 
 To use Slack mentions, Slack tools and approval buttons, follow [`integrations/slack/README.md`](integrations/slack/README.md).
 
+### Give a run images (off by default)
+
+Settings, in `production.env` or when running the backend by hand (see the note under [Configure](#3-configure)): `RUNS_API_ENABLED=true`, `MULTIMODAL_ENABLED=true`, `ATTACHMENTS_ENABLED=true`, `IMAGE_INPUT_ENABLED=true`, and a model that can see images in the agent's chain (for example `DEFAULT_MODEL=openai/gpt-4o-mini`). Ollama models need `VISION_MODELS`.
+
+```bash
+H=(-H "Authorization: Bearer $STARTIN_KEY")    # a per-tenant key; with the shared key, add -H "X-Tenant-ID: acme"
+
+curl -X POST localhost:8000/api/v1/attachments "${H[@]}" -F file=@photo.jpg    # 201 {"id": "<attachment id>", ...}
+curl localhost:8000/api/v1/vision/notice "${H[@]}"                             # read the notice and its "version"
+curl -X POST localhost:8000/api/v1/vision/consent "${H[@]}" -H 'Content-Type: application/json' \
+  -d '{"notice_version": "<version>"}'
+curl -X POST localhost:8000/api/v1/runs "${H[@]}" -H 'Content-Type: application/json' \
+  -d '{"objective": "What is broken in this machine?", "agent": "analyst", "attachments": ["<attachment id>"]}'
+```
+
+Without consent the run is refused with `428 consent_required`; with no model that can see images, `422 model_lacks_vision`. The reverse proxy must let image uploads through (a body limit a little above `IMAGE_MAX_BYTES`, see [docs/deployment.md](docs/deployment.md#image-attachments-optional-phase-72a)).
+
 ### Monitor and operate
 
 ```bash
@@ -1293,11 +1418,11 @@ npm run build
 
 ### What the tests cover
 
-- **Unit and component tests.** Each backend package has its own suite (`tests/llm`, `runtime`, `knowledge`, `memory`, `tools`, `integrations`, `security`, `observability`, `cache`).
+- **Unit and component tests.** Each backend package has its own suite (`tests/llm`, `runtime`, `knowledge`, `memory`, `tools`, `integrations`, `security`, `observability`, `cache`, `multimodal`).
   - No test calls a model provider, Slack or a real connector.
   - Provider APIs, HTTP and DNS are mocked.
   - LLMs are scripted, clocks are faked, and Docker is replaced by a fake process.
-- **API tests.** Authentication, roles (including a check that every route declares a permission), tenant isolation, runs, knowledge, tools and readiness.
+- **API tests.** Authentication, roles (including a check that every route declares a permission), tenant isolation, runs, knowledge, tools, readiness, audio, attachments, vision and the startup reconciliation of attachments, with the multimodal flags on and off.
 - **End-to-end tests.** `tests/e2e/test_server.py` runs the real server under uvicorn with the production wiring, keys created through the CLI, a fake Ollama server and a fake CRM over HTTP. It covers:
   - a planned run that makes a tool call, which is held for approval and then approved;
   - cost, trace, audit and metrics;
@@ -1305,7 +1430,7 @@ npm run build
   - cancel and resume.
 - **Stack smoke tests.**
   - `infrastructure/compose/smoke-test.sh` starts the development stack and checks health, readiness, authentication and roles over HTTP.
-  - `infrastructure/compose/prod-smoke-test.sh` starts the production stack and checks readiness, credentials on Redis and Qdrant, backup and restore, operator commands on the read-only filesystem, and graceful stop.
+  - `infrastructure/compose/prod-smoke-test.sh` starts the production stack and checks readiness, credentials on Redis and Qdrant, the backend (re)starting while Redis is unhealthy, operator commands on the read-only filesystem, graceful stop, and the restore procedure of `docs/deployment.md` step by step (backup integrity check, Redis health wait with `wait-for-health.sh`, restart, restored keys). It does not turn on the multimodal flags.
 
 ### Continuous integration
 
@@ -1319,14 +1444,19 @@ flowchart LR
 
 ### Current verified status
 
-Verified for this revision of the README, at commit `a9eba02` on `main`:
+Checked on 21 December 2026 for this revision of the README, on top of `main` at commit `c90676e`. CI on the pull request that carries this revision is the authoritative check for the revision itself.
 
 | Check | Result |
 |---|---|
-| GitHub Actions CI on `main` | Passing (latest run on `a9eba02`) |
-| Backend test suite (local run) | 918 passed, 3 skipped. The skipped tests are the Qdrant and Redis integration tests, which need live services and run in CI. |
+| GitHub Actions CI on `main` | Passing: run on `c90676e`, all four jobs (backend on Python 3.11 and 3.12, frontend, Docker) |
+| Backend test suite (local run, Python 3.11 and 3.12, with live Qdrant and Redis) | 1,466 passed on each version, none skipped |
 | Backend lint and format (Ruff) | Clean |
-| Frontend lint, typecheck, tests (local run) | Clean, clean, 26 of 26 tests passed |
+| Type check (mypy, local run; not part of CI) | 55 errors in 16 files of `app/`, all already present on `main`. Not a gate yet. |
+| Compose files (`config --quiet`, as CI runs it) | Both valid |
+| Development and production smoke tests (local runs) | Passed. The production smoke test passed 3 of 3 runs, including the restore sequence of the runbook. |
+| Frontend lint, typecheck, tests | Frontend code unchanged since `a9eba02`, where they were clean, clean and 26 of 26 locally. Passing in CI on `c90676e`. |
+
+Automated checks do not show that startIN is production ready. No release has been tagged, no production deployment is documented, and the multimodal features have not run against real model providers in these checks.
 
 ---
 
@@ -1376,7 +1506,7 @@ docker compose -f docker-compose.prod.yml exec backend \
   python -m app.security keys create --tenant acme --name "ops admin" --role admin
 ```
 
-The production stack always sets `ENVIRONMENT=production`, `AUTH_MODE=api_keys`, the SQLite path on the data volume, and the Redis cache, regardless of `production.env`. `--wait` returns once the backend answers `GET /ready`.
+The production stack always sets `ENVIRONMENT=production`, `AUTH_MODE=api_keys`, the SQLite path on the data volume, and the Redis cache, regardless of `production.env`. `--wait` returns once Docker reports every service healthy, which for the backend means `GET /ready` answers 200 (`ready` or `degraded`). It fails at once if a container, Redis included, is marked `unhealthy`, even when the backend has started: the runbook explains [how to tell backend readiness from Redis health](docs/deployment.md#backend-readiness-and-redis-health-are-two-different-signals) and gives a [restore sequence](docs/deployment.md#restoring) that waits for Redis with a bound first.
 
 ### Verified vs. recommended
 
@@ -1384,7 +1514,8 @@ The production stack always sets `ENVIRONMENT=production`, `AUTH_MODE=api_keys`,
 |---|---|
 | Production stack starts from images built in CI, with secrets in files, Redis and Qdrant behind credentials, readiness gating, backup and restore, and graceful stop | Exercised by `prod-smoke-test.sh` on every CI run |
 | Release workflow: tag, then full CI, then versioned images with SBOM and provenance on GHCR | Defined in `release.yml`. **Not yet exercised: no version tag has been pushed.** |
-| Upgrade, rollback, backup, restore and secret rotation procedures | Documented in `docs/deployment.md`. Backup and restore are exercised by the production smoke test. |
+| Upgrade, rollback, backup, restore and secret rotation procedures | Documented in `docs/deployment.md`. Backup and the restore sequence (integrity check, Redis health wait, restart) are exercised by the production smoke test. |
+| Multimodal features in the production stack | Not exercised by the smoke tests: they run with the multimodal flags off. Covered by the backend test suite. |
 
 | Recommended or required of the operator | Notes |
 |---|---|
@@ -1394,6 +1525,8 @@ The production stack always sets `ENVIRONMENT=production`, `AUTH_MODE=api_keys`,
 | Off-host backups and Qdrant snapshots | `python -m app.core.backup` writes the SQLite copy. Copying it off the server is the operator's task. |
 | Prometheus scraping of `/metrics` | No dashboards are shipped. |
 | A gVisor-prepared host for the sandbox tool | The backend container has no Docker CLI, so the sandbox is unavailable inside the Compose stacks. |
+| Reverse proxy limits for media uploads | Only with the multimodal flags: body limits above `AUDIO_MAX_BYTES` and `IMAGE_MAX_BYTES` on their paths, and read timeouts for transcription. See the runbook. |
+| Snapshots of the `backend_data` volume | They contain the image attachments, which the SQLite backup does not. Keep them no longer than the attachment retention you promise. |
 
 ### Infrastructure requirements and scaling
 
@@ -1416,7 +1549,7 @@ startIN is built in phases. Each phase is delivered through reviewed pull reques
 | **4** | Tools and integrations: tool registry, REST connectors, Slack, permissions, approval flows | **Complete**. Marketplace and third-party agent integrations are planned. |
 | **5** | Security and observability: API keys, RBAC, tenant permissions, secrets, execution limits, audit, traces, metrics, sandbox, cost tracking, recovery | **Complete** |
 | **6** | Enterprise infrastructure: Anthropic and Google adapters, model routes and fallback, circuit breakers, Redis cache, readiness, graceful shutdown, backups, release workflow, production stack, Go gateway evaluation | **Complete** |
-| **7** | Multimodal capabilities | **In progress**. Foundation only, with no user-facing multimodal feature yet. |
+| **7** | Multimodal capabilities | **In progress**. Stages 7.0 to 7.2b are delivered, each off by default. 7.3 (documents as input) has not started. |
 
 ### Phase 7: multimodal capabilities
 
@@ -1424,11 +1557,13 @@ Phase 7 is delivered in stages, in this order. Each stage has its own acceptance
 
 | Stage | Scope | Status |
 |---|---|---|
-| **7.0 Multimodal foundation** | Internal multimodal contracts and abstractions, provider interfaces and configuration, input validation and error handling, integration with the orchestration engine, compatibility with memory, governance and security, regression tests | **In progress** on a feature branch. Not merged. |
-| **Voice** | Audio upload and transcription through a REST upload API. Uploaded audio is processed temporarily and not retained by default. Transcripts are not persisted in run history until a retention and deletion policy exists. Real-time voice and live streaming are out of scope. | Planned |
-| **Images** | Image input and understanding | Planned |
-| **Documents** | Document ingestion and understanding beyond the current PDF text layer | Planned |
-| **Multimodal workflows** | Integration of multimodal input with agents, tools, memory and orchestration | Planned |
+| **7.0 Multimodal foundation** | Multimodal contracts, media validation and error codes, temporary media storage, speech-to-text interface, consent records, media usage, lifecycle wiring. Adds no route. | **Delivered** (PR #16), off by default (`MULTIMODAL_ENABLED`) |
+| **7.1 Voice** | Audio upload and transcription through a REST upload API. Uploaded audio is processed temporarily and not retained. Transcripts are returned, not stored. Real-time voice and live streaming are out of scope. | **Delivered** (PR #17), off by default (`VOICE_ENABLED`) |
+| **7.2a Image attachments** | Upload, sanitisation and storage of images, with retention and deletion. No model input. | **Delivered** (PR #18), off by default (`ATTACHMENTS_ENABLED`) |
+| **7.2b Images for models** | Runs given image attachments, sent to the models that can see images in all four adapters, with a processing notice and consent | **Delivered** (PR #19), off by default (`IMAGE_INPUT_ENABLED`) |
+| Maintenance after 7.2b | Startup removal of attachments of deleted conversations whatever the flags (PR #20). Production smoke test waits for Redis health (PR #21). | **Delivered** |
+| **7.3 Documents as input** | Document ingestion and understanding beyond the current PDF text layer | **Planned**. Not started. |
+| **Multimodal workflows** | Wider integration of media with agents, tools, memory and orchestration | **Planned** |
 
 ### Planned beyond Phase 7
 
@@ -1451,7 +1586,7 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 - **SQLite as the system of record.** It is suitable for one writer process and moderate load. PostgreSQL appears in the development stack but is not used.
 - **Polling, not streaming.** Clients poll runs. There is no streaming and no WebSocket interface.
 - **Approvals do not resume runs.** A run finishes and reports the held action. The approval carries the outcome of the action, and the run does not continue.
-- **Runs cannot be deleted** through the API, and there is no retention policy.
+- **Runs cannot be deleted** through the API, and there is no retention policy for them (only image attachments have one).
 
 ### Technical
 
@@ -1462,6 +1597,20 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 - **Identity.** There are four fixed roles, no user accounts, no SSO, and no HTTP key management. Slack users are not mapped to roles.
 - **Cost.** Cost is tracked but not capped. There are no built-in model prices.
 - **Prompt injection.** It is mitigated by prompting and Guardian rules, not eliminated.
+
+### Multimodal
+
+These apply only when the multimodal flags are on. The full list is in [docs/multimodal.md](docs/multimodal.md#known-limitations).
+
+- **Guardian and images.** The Guardian checks text only. Instructions or credentials written inside an image are not detected before a model sees them. Agents are told to treat image text as data.
+- **Reviewer and images.** The Reviewer gets image labels, not images, so it cannot check what a result says about them.
+- **Images go to every task.** A planned run gives its images to every task, and to every model call of each task (each tool-loop round, each fallback model). Provider cost grows accordingly, with no estimate before the call.
+- **Resumed runs** need their images to still exist, and cannot be given new ones.
+- **Retention with the flags off.** With `ATTACHMENTS_ENABLED` off, expired attachments stay on disk until the flag is on again (the purge does not run), and the attachments of a deleted conversation are removed only at the next startup. That startup removal needs `RUNS_API_ENABLED`.
+- **Providers.** What a provider receives is governed by its own terms, which the processing notice states. Deleting an attachment locally does not delete it there. Speech-to-text has an OpenAI adapter only.
+- **Voice.** Recorded uploads only: no streaming, no real-time voice.
+- **Development stack.** The development Compose file does not pass the multimodal settings to the backend (see [Configure](#3-configure)).
+- **Documents as input (7.3)** are not implemented.
 
 ### Operational
 
@@ -1477,10 +1626,11 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 
 | Document | Contents |
 |---|---|
-| [`backend/README.md`](backend/README.md) | Complete backend reference: configuration, modules, agent runtime, knowledge, tools, security, Phase 6 infrastructure |
+| [`backend/README.md`](backend/README.md) | Complete backend reference: configuration, modules, agent runtime, knowledge, tools, security, Phase 6 infrastructure, Phase 7 multimodal stages |
+| [`docs/multimodal.md`](docs/multimodal.md) | Phase 7 multimodal reference: settings, endpoints, errors, consent, retention and deletion, known limitations |
 | [`frontend/README.md`](frontend/README.md) | Control Center scope, configuration and scripts |
 | [`infrastructure/README.md`](infrastructure/README.md) | Development and production Compose stacks |
-| [`docs/deployment.md`](docs/deployment.md) | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets, monitor, scale |
+| [`docs/deployment.md`](docs/deployment.md) | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets, monitor, scale, troubleshoot |
 | [`docs/go-gateway-evaluation.md`](docs/go-gateway-evaluation.md) | Evaluation of the Go gateway prototype and the decision not to adopt it for now |
 | [`integrations/slack/README.md`](integrations/slack/README.md) | Slack app setup and security notes |
 | [`prototypes/README.md`](prototypes/README.md) | Earlier prototypes kept for reference |

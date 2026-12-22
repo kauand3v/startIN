@@ -9,7 +9,7 @@ stages, each behind its own approval:
 | 7.1 Voice | Audio upload and transcription (REST, `multipart/form-data`) | Implemented, off by default (`VOICE_ENABLED`) |
 | 7.2a Image attachments | Upload, sanitisation and storage of images with retention (no model input yet) | Implemented, off by default (`ATTACHMENTS_ENABLED`) |
 | 7.2b Images for models | Runs given image attachments: the four adapters, a table of models that see images, notice and consent | Implemented, off by default (`IMAGE_INPUT_ENABLED`) |
-| Documents | Document ingestion and understanding | Planned |
+| 7.3 Documents | Document ingestion and understanding | Planned, not started |
 | Multimodal workflows | Agents, tools, memory and orchestration with media | Planned |
 
 Real-time voice, live audio streaming and voice conversations are out of
@@ -65,8 +65,9 @@ Phase 7.2b adds (see "Images for models" below):
 | `app/api/image_runs.py` | The checks of a run given attachments, recording and auditing their use |
 | `app/api/routes/vision.py` | `/api/v1/vision`: image processing notice and consent |
 
-A model of a provider without an adapter (anything but `openai/...` today)
-stops startup.
+A speech model (`STT_MODEL`, `STT_FALLBACK_MODELS`) of a provider without a
+speech-to-text adapter (anything but `openai/...` today) stops startup.
+Images for models (7.2b) work with all four chat adapters.
 
 ## Configuration
 

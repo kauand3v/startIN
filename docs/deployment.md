@@ -1,7 +1,9 @@
-# Deploying KoreAI (Phase 6)
+# Deploying startIN
 
-How to release KoreAI, run it on a server with Docker Compose, upgrade it, back
-it up and restore it. Local development uses
+How to release startIN, run it on a server with Docker Compose, upgrade it, back
+it up and restore it. The code keeps its original technical names (`koreai-*`
+images, `KOREAI_*` variables, `koreai.db`); this runbook uses them as they are.
+Local development uses
 [`infrastructure/compose/docker-compose.yml`](../infrastructure/compose/docker-compose.yml)
 instead; see [infrastructure/README.md](../infrastructure/README.md).
 
@@ -69,7 +71,10 @@ docker compose -f docker-compose.prod.yml up -d --wait
 ```
 
 `--wait` returns once every service is up and healthy: Redis answers with its
-password and the backend answers `GET /ready`. Then create the first admin key and keep it somewhere safe:
+password and the backend answers `GET /ready` with 200 (`ready`, or `degraded`
+when an optional dependency fails). If it fails instead, see
+[`up --wait` fails](#up---wait-fails-with-container--is-unhealthy). Then
+create the first admin key and keep it somewhere safe:
 
 ```bash
 docker compose -f docker-compose.prod.yml exec backend \
@@ -93,13 +98,48 @@ which Compose reads by itself), so every later command uses the same values.
 | Endpoint | Answers | Use it for |
 | --- | --- | --- |
 | `GET /health` | 200 while the process runs | Liveness: restart the container when it fails |
-| `GET /ready` | 200 `ready`, or 200 `degraded` when an optional dependency (cache, Qdrant) fails; 503 `starting`, `draining` or `not_ready` (database unreachable) | Readiness: send traffic only on 200 |
+| `GET /ready` | 200 `ready`, or 200 `degraded` when an optional dependency (cache, Qdrant, temporary media storage) fails; 503 `starting`, `draining` or `not_ready` (database unreachable) | Readiness: send traffic only on 200 |
 
 `/ready` lists each check as `ok` or `error` and never includes error details.
 A failing cache or Qdrant does not stop the backend: a cache failure counts as
 a miss, and document search reports its own errors. Compose starts the backend
 once Redis has started, without waiting for it to be healthy, so a Redis outage
 never keeps the backend from starting or restarting.
+
+### Backend readiness and Redis health are two different signals
+
+| Signal | How to read it | What it says |
+| --- | --- | --- |
+| Backend readiness | `curl -s http://127.0.0.1:8000/ready` (adjust the port if you set `BACKEND_PORT`) | Whether the backend can serve. `"cache": "error"` with status `degraded` means the backend cannot use Redis right now; it still serves, and cache operations count as misses. |
+| Redis container health | `docker inspect -f '{{.State.Health.Status}}' "$(docker compose -f docker-compose.prod.yml ps -q redis)"` | Docker's own healthcheck of Redis (`redis-cli ping` with the password, every 5 s): `starting`, `healthy` or `unhealthy` (after 10 failed probes in a row). |
+
+The two can disagree. When Redis breaks, `/ready` reports the cache `error`
+at once, while Docker keeps Redis `healthy` until 10 probes in a row have
+failed (about 50 seconds). After the problem is fixed, `/ready` reports the
+cache `ok` as soon as the backend reconnects, but Docker keeps Redis marked
+`unhealthy` until its next probe passes, up to 5 seconds later. A backend that
+is `ready` therefore does not prove that Docker sees Redis as `healthy`.
+
+This matters for `docker compose up --wait`. It goes by Docker's status, not
+by `/ready`, and it exits with an error at once (`container
+koreai-prod-redis-1 is unhealthy`) when a container it waits for is marked
+`unhealthy`, even though it has started the backend. `up --wait backend` waits
+for Redis too, because Redis is a dependency of the backend. When a step needs
+`up --wait`, first wait for Docker itself to report Redis healthy, with a
+bound, using [`wait-for-health.sh`](../infrastructure/compose/wait-for-health.sh)
+from `infrastructure/compose`:
+
+```bash
+./wait-for-health.sh "$(docker compose -f docker-compose.prod.yml ps -q redis)" healthy 60
+```
+
+It polls Docker once per second and returns as soon as Redis is `healthy`,
+normally within one healthcheck interval. After 60 seconds (twelve
+healthcheck intervals) it stops, prints the status, the failing streak and the
+last healthcheck probes, and exits 1: see
+[`up --wait` fails](#up---wait-fails-with-container--is-unhealthy). The probe
+output holds no secret (for example `WRONGPASS invalid username-password
+pair`). CI runs the same script in the production smoke test.
 
 ## Voice uploads (optional, Phase 7.1)
 
@@ -166,6 +206,7 @@ which are sent to the models of the agents' chains that can see images. See
   request size limits against `IMAGE_INPUT_MAX_PER_RUN` and
   `IMAGE_MAX_SIDE`.
 
+## Upgrading
 
 ```bash
 docker compose -f docker-compose.prod.yml exec backend \
@@ -174,6 +215,10 @@ export KOREAI_VERSION=0.7.0
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --wait
 ```
+
+If `up -d --wait` fails with `container koreai-prod-redis-1 is unhealthy`, the
+new backend has still been started: see
+[`up --wait` fails](#up---wait-fails-with-container--is-unhealthy).
 
 When the old backend gets the stop signal, it refuses new runs and document
 uploads at once (503 over HTTP, the busy reply in Slack), finishes the HTTP
@@ -187,7 +232,8 @@ the tasks that had succeeded. Compose waits up to 40 seconds
 
 ## Rolling back
 
-Set `KOREAI_VERSION` back to the previous release and run `up -d --wait` again.
+Set `KOREAI_VERSION` back to the previous release and run `up -d --wait` again
+(the same note on Redis health applies).
 The backend only adds tables and columns, never drops them, but a release may
 write data an older one cannot read: if the older backend fails to start or misbehaves,
 restore the backup taken before the upgrade.
@@ -218,20 +264,126 @@ documents again; to keep them, use Qdrant's snapshot API with its API key.
 
 ## Restoring
 
+A restore replaces the whole SQLite database with a backup. Run every command
+from `infrastructure/compose`, with the same `KOREAI_VERSION`,
+`KOREAI_SECRETS_DIR` and options (`--profile knowledge` if the stack uses it)
+as the running stack. The backup below is `koreai-2026-12-01.db`, copied out
+as in [Backups](#backups).
+
+**1. Check the backup before touching anything.** The backup command checked
+the copy when it wrote it; check it again here, after it has travelled:
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps --user root \
+  -v "$PWD/koreai-2026-12-01.db:/restore/koreai.db:ro" backend \
+  python -c 'import sqlite3, sys; db = sqlite3.connect("file:/restore/koreai.db?mode=ro&immutable=1", uri=True); result = db.execute("PRAGMA integrity_check").fetchone()[0]; print("integrity_check:", result); sys.exit(result != "ok")'
+```
+
+Go on only if it prints `integrity_check: ok` and exits 0. Anything else (a
+list of problems, or an error such as `database disk image is malformed` or
+`file is not a database`) means this file must not be restored; the running
+backend is untouched so far.
+
+**2. Keep the current database**, if the backend still runs, so the restore
+can be undone:
+
+```bash
+docker compose -f docker-compose.prod.yml exec backend \
+  python -m app.core.backup /data/backups/before-restore-$(date +%F-%H%M).db
+```
+
+**3. Stop the backend and replace the database:**
+
 ```bash
 docker compose -f docker-compose.prod.yml stop backend
 docker compose -f docker-compose.prod.yml run --rm --no-deps --user root \
   -v "$PWD/koreai-2026-12-01.db:/restore/koreai.db:ro" backend \
   sh -c 'cp /restore/koreai.db /data/koreai.db && chown 10001:10001 /data/koreai.db && rm -f /data/koreai.db-wal /data/koreai.db-shm'
-docker compose -f docker-compose.prod.yml up -d --wait
 ```
 
 The copy is root's step: the backup you copied out is yours and private (mode
 600), so the backend's user (uid 10001) could not read it, and the restored
 database is then given back to that user.
 
-Runs that were active in the backup are marked failed ("interrupted") at
-start, like after any restart.
+**4. Wait until Docker reports Redis healthy**, for at most 60 seconds (see
+[Backend readiness and Redis health](#backend-readiness-and-redis-health-are-two-different-signals)):
+
+```bash
+./wait-for-health.sh "$(docker compose -f docker-compose.prod.yml ps -q redis)" healthy 60
+```
+
+**5. Start the backend and wait for it**, for at most 120 seconds (its
+healthcheck allows a 20 s start period, then probes every 15 s):
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --wait --wait-timeout 120 backend
+```
+
+**6. Check readiness and the restored data:**
+
+```bash
+curl -s http://127.0.0.1:8000/ready
+docker compose -f docker-compose.prod.yml exec backend \
+  python -m app.security keys list
+```
+
+`/ready` must answer `ready`, or `degraded` with `"database": "ok"`. In a
+`degraded` answer, the check marked `error` names the optional dependency that
+fails: `cache` (Redis), `vector_store` (Qdrant) or `media_storage` (the
+temporary media directory). The database is restored either way. The keys
+listed are those of the backup.
+
+**If Redis does not become healthy in step 4**, look at the diagnostics the
+script printed and at [`up --wait`
+fails](#up---wait-fails-with-container--is-unhealthy). Redis is only a cache:
+to bring the backend back while Redis is being fixed, start it without
+`--wait` and wait on `/ready` instead, accepting `degraded` with
+`"cache": "error"`:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d backend
+deadline=$((SECONDS + 120))
+until curl -sf http://127.0.0.1:8000/ready; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    echo "backend not ready after 120 s" >&2
+    docker compose -f docker-compose.prod.yml logs --tail 50 backend
+    break
+  fi
+  sleep 2
+done
+```
+
+`curl -sf` succeeds only on HTTP 200 (`ready` or `degraded`); `starting`,
+`not_ready` and `draining` answer 503.
+
+### What a restore brings back, and what it does not
+
+Everything written since the backup is undone, including governance state:
+
+- API keys created since the backup are gone, and **keys revoked since the
+  backup work again**: revoke them again.
+- Processing-notice consents withdrawn since the backup (audio or images)
+  count again: withdraw them again before runs with media resume.
+- Conversations deleted since the backup come back.
+- The audit events written since the backup are gone from the database. They
+  were also written as JSON lines to the `koreai.audit` logger, so the
+  container logs (rotated at 5 files of 10 MB) or your log collector still
+  hold them: use them to find what to revoke or withdraw again.
+- Runs that were active in the backup are marked failed ("interrupted") at
+  start, like after any restart.
+
+Image attachments (Phase 7.2a) are files under `/data/attachments`, outside
+the database, and the backup holds only their rows. The restore neither
+brings back nor removes a file:
+
+- A row of the backup whose file was deleted since (deleted, expired, or its
+  conversation deleted) has no image: reading it answers `404
+  attachment_not_found`, and a run given it fails before any model is
+  called. The row goes when it expires, as usual.
+- An image uploaded after the backup has a file but no row. The attachment
+  purge removes such files an hour after they were written; it runs at startup
+  and hourly, only while `ATTACHMENTS_ENABLED` is on
+  ([retention](multimodal.md#retention-and-deletion)).
 
 ## Rotating a secret
 
@@ -277,3 +429,33 @@ cache already works across processes, so it carries over unchanged.
 
 Several replicas need PostgreSQL persistence (planned) and run coordination
 outside the process; neither is part of Phase 6.
+
+## Troubleshooting
+
+### `up --wait` fails with `container ... is unhealthy`
+
+`docker compose up --wait` exits 1 as soon as a container it waits for is
+marked `unhealthy`. When that container is Redis, the backend has usually
+started anyway (Redis is a dependency with `condition: service_started`), and
+`/ready` tells you whether it serves. Look at both signals, and at the logs:
+
+```bash
+docker compose -f docker-compose.prod.yml ps
+curl -s http://127.0.0.1:8000/ready
+docker inspect -f '{{.State.Health.Status}} (failing streak {{.State.Health.FailingStreak}}){{range .State.Health.Log}}{{"\n"}}  {{.Start}} exit {{.ExitCode}}: {{.Output}}{{end}}' \
+  "$(docker compose -f docker-compose.prod.yml ps -q redis)"
+docker compose -f docker-compose.prod.yml logs --tail 50 redis
+docker compose -f docker-compose.prod.yml logs --tail 50 backend
+```
+
+| What you see | Meaning | What to do |
+| --- | --- | --- |
+| Redis `unhealthy`, but its last probe passed (exit 0) | Redis has recovered; Docker updates the status at the next probe | Wait with `./wait-for-health.sh ... healthy 60`, then run the `up --wait` command again |
+| Probes fail with `WRONGPASS` or `NOAUTH` | Redis's password differs from `redis_password` (for example during a rotation) | Check `redis_password` and `redis_url`, then recreate both: see [Rotating a secret](#rotating-a-secret) |
+| `/ready` is `degraded` with `"cache": "error"` | The backend serves without the cache | Fix Redis; the backend reconnects by itself, no restart needed |
+| `/ready` answers 503 `not_ready` | The backend cannot read its database | Check the `backend_data` volume and the backend logs; this is not a Redis problem |
+| Redis is not listed by `ps` | Redis is not running | `docker compose -f docker-compose.prod.yml up -d redis`, then wait for it as above |
+
+Use the `-f` template above rather than a plain `docker inspect` when you
+share the output: the full output includes the container's configuration and
+environment.
