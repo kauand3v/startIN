@@ -18,6 +18,12 @@ Who sees what:
 - **The conversation** (conversation memory) records the objective with a
   line of labels: a later run of the conversation sees that images were
   attached, but not the images.
+
+What a run may do on its own (image run containment): a run given images,
+and every later run of its conversation, waits for a human before any tool
+call that is not a low-risk read (:mod:`app.tools.provenance`). The
+conversation is marked before the run starts; a run whose mark cannot be
+written does not start (:class:`ImageHistoryError`).
 """
 
 from __future__ import annotations
@@ -65,6 +71,11 @@ class AttachmentUnavailableError(LookupError):
     """An attachment of a run can no longer be read."""
 
 
+class ImageHistoryError(RuntimeError):
+    """It could not be recorded that a run brings images into its
+    conversation, so the run must not start."""
+
+
 class ImageInputError(ValueError):
     """A run cannot be given images: ``code`` says why (``image_input_disabled``,
     ``attachments_need_tenant`` or ``model_lacks_vision``)."""
@@ -101,10 +112,19 @@ def for_planner(objective: str, attachments: Sequence[RunAttachment]) -> str:
     )
 
 
-def for_reviewer(objective: str, attachments: Sequence[RunAttachment]) -> str:
-    """The objective the Reviewer sees: labels only."""
+def for_reviewer(
+    objective: str, attachments: Sequence[RunAttachment], *, image_history: bool = False
+) -> str:
+    """The objective the Reviewer sees: labels only. ``image_history``:
+    another run of the conversation was given images."""
     if not attachments:
-        return objective
+        if not image_history:
+            return objective
+        return (
+            f"{objective}\n\nAnother run of this conversation was given images. You do "
+            "not see them, so you cannot check what the result says about their content: "
+            "do not reject the result only for that reason."
+        )
     return (
         f"{objective}\n\nThe user attached images: {_labels(attachments)}. You do not "
         "see them, so you cannot check what the result says about their content: do "

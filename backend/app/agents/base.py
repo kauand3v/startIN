@@ -48,11 +48,19 @@ class TaskInput(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
 
 
+#: How an earlier message relates to images: its run was given some
+#: (``attached``), or it followed such a run (``inherited``).
+ImageContext = Literal["attached", "inherited"]
+
+
 class HistoryMessage(BaseModel):
     """One earlier message of the conversation a run belongs to."""
 
     role: Literal["user", "assistant"]
     content: str
+    #: Set when the message may derive from images given to an earlier run;
+    #: those images are not given again.
+    image_context: ImageContext | None = None
 
 
 class AgentTask(BaseModel):

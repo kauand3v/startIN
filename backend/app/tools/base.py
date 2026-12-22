@@ -51,6 +51,28 @@ class ToolAccess(StrEnum):
     WRITE = "write"
 
 
+class ReadRisk(StrEnum):
+    """What a ``read`` tool exposes, as declared by the server (its code or
+    the tools file), never by a client or a model."""
+
+    #: Public information, or data of similarly low risk.
+    LOW = "low"
+    #: Private data: customer or user records, private files or messages,
+    #: internal databases, business information, bulk retrieval.
+    SENSITIVE = "sensitive"
+
+
+class ToolRisk(StrEnum):
+    """The class of a tool for the approval floor of runs with images
+    (:func:`~app.tools.registry.floor_requires_approval`)."""
+
+    LOW_RISK_READ = "low_risk_read"
+    SENSITIVE_READ = "sensitive_read"
+    WRITE = "write"
+    #: A read nobody classified: treated as sensitive.
+    UNCLASSIFIED = "unclassified"
+
+
 class ToolError(Exception):
     """The tool ran but could not complete: HTTP error, refused request, bad response.
 
@@ -64,13 +86,17 @@ class Tool(ABC):
     Subclasses set :attr:`name`, :attr:`description`, :attr:`input_schema`
     (a JSON Schema object) and :attr:`access`, and implement :meth:`invoke`,
     which receives arguments already validated against the schema and returns
-    a JSON-serialisable result, or raises :class:`ToolError`.
+    a JSON-serialisable result, or raises :class:`ToolError`. A ``read`` tool
+    should also set :attr:`read_risk`: without it, it is unclassified and its
+    calls need approval in runs with images.
     """
 
     name: str
     description: str
     input_schema: dict[str, Any]
     access: ToolAccess
+    #: What a ``read`` tool exposes; ``None``: not classified.
+    read_risk: ReadRisk | None = None
     #: Tenant whose data the tool reaches (e.g. Slack with ``SLACK_TENANT_ID``).
     #: When set, only runs of that tenant may call it; ``None``: any tenant.
     tenant_id: str | None = None
@@ -78,6 +104,17 @@ class Tool(ABC):
     @property
     def connector(self) -> str:
         return self.name.partition(".")[0]
+
+    @property
+    def risk(self) -> ToolRisk:
+        """The tool's class, from its server-side metadata only."""
+        if self.access is not ToolAccess.READ:
+            return ToolRisk.WRITE
+        if self.read_risk is ReadRisk.LOW:
+            return ToolRisk.LOW_RISK_READ
+        if self.read_risk is ReadRisk.SENSITIVE:
+            return ToolRisk.SENSITIVE_READ
+        return ToolRisk.UNCLASSIFIED
 
     @abstractmethod
     async def invoke(self, arguments: dict[str, Any]) -> Any:

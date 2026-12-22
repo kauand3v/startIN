@@ -180,6 +180,58 @@ def test_the_notice_version_changes_with_its_models_or_text():
     assert extra.text.endswith("ZDR on.")
 
 
+def test_the_notice_separates_the_images_from_what_is_derived_from_them():
+    settings = MultimodalSettings()
+    hosts = {"openai": "api.openai.com", "anthropic": "api.anthropic.com"}
+    reviewer = ["anthropic/claude-sonnet-5-5"]
+    notice = image_notice(["openai/gpt-4o"], settings, hosts, reviewer_models=reviewer)
+    assert notice is not None
+    # Who receives the images themselves: the agents' models, and only them.
+    assert notice.providers == ("openai/gpt-4o",)
+    images, _, derived = notice.text.partition("Only those models receive the images themselves.")
+    assert "openai/gpt-4o" in images and "api.openai.com (openai)" in images
+    assert "anthropic" not in images
+    # Who receives what is derived from them.
+    assert "Information derived from the images" in derived
+    assert "is also sent, without the images, to the Reviewer" in derived
+    assert (
+        "(with one of these models: anthropic/claude-sonnet-5-5; reached at "
+        "api.anthropic.com (anthropic))"
+    ) in derived
+    assert "to the models of its later runs" in derived
+    assert "including models not named here" in derived
+    assert (
+        "Neither the Reviewer nor later runs automatically receive the original images."
+    ) in derived
+
+
+def test_the_notice_version_changes_with_the_reviewer():
+    settings = MultimodalSettings()
+    hosts = {"openai": "api.openai.com"}
+
+    def version(reviewer_models, endpoints=hosts):
+        notice = image_notice(
+            ["ollama/llava"], settings, endpoints, reviewer_models=reviewer_models
+        )
+        assert notice is not None
+        return notice.version
+
+    versions = {
+        version(["openai/gpt-4o"]),
+        version(["openai/gpt-4.1"]),
+        version(["openai/gpt-4o"], {"openai": "gw.example"}),
+        version([]),  # a Reviewer whose models are not known
+        version(None),  # results are not reviewed
+    }
+    assert len(versions) == 5
+
+
+def test_the_notice_without_a_reviewer_names_none():
+    notice = image_notice(["openai/gpt-4o"], MultimodalSettings())
+    assert notice is not None and "Reviewer" not in notice.text
+    assert "Later runs do not automatically receive the original images." in notice.text
+
+
 def test_image_input_settings(monkeypatch):
     assert MultimodalSettings().image_input_max_per_run == 5
     settings = MultimodalSettings.from_env(

@@ -286,7 +286,8 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             )
         if settings.image_input_enabled and multimodal.attachments is not None:
             # Runs may be given attachments: the orchestrator reads them, and
-            # the notice names every model they may be sent to.
+            # the notice names every model they may be sent to, and the
+            # Reviewer's, which receive what the results say about them.
             runtime = multimodal
             orchestrator.images = AttachmentImages(
                 multimodal.attachments,
@@ -302,6 +303,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
                     "google": endpoint_host(llm_settings.google_base_url),
                     "ollama": endpoint_host(llm_settings.ollama_base_url),
                 },
+                reviewer_models=orchestrator.reviewer_models(),
             )
             if multimodal.image_notice is None:
                 logger.warning(

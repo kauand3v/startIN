@@ -52,20 +52,41 @@ def _arguments(approval: Approval) -> str:
     return "```" + escape(_cut(text, MAX_ARGUMENTS_CHARS)) + "```"
 
 
+def _images(approval: Approval) -> str:
+    """How images are involved in the request, in words; ``""``: they are
+    not. Says what the API says (``run_has_images``,
+    ``conversation_has_image_history``, ``image_labels``) and nothing of what
+    the images show."""
+    if approval.run_has_images:
+        labels = f" ({', '.join(approval.image_labels)})" if approval.image_labels else ""
+        said = f"this run was given images{labels}"
+        if approval.conversation_has_image_history:
+            said += ", and so was another run of its conversation"
+    elif approval.conversation_has_image_history:
+        said = "this run was given none, but another run of its conversation was"
+    else:
+        return ""
+    return f"*Images:* {said}. The request may come from text inside an image."
+
+
 def _header(approval: Approval) -> str:
     parts = [f"run `{approval.run_id}`" if approval.run_id else "no run"]
     if approval.tenant_id:
         parts.append(f"tenant `{approval.tenant_id}`")
     parts.append(f"expires {approval.expires_at:%Y-%m-%d %H:%M} UTC")
-    return (
+    header = (
         f"*Approval needed:* `{approval.tool}` ({approval.access.value}) requested by agent "
         f"*{escape(approval.agent)}*\n" + " · ".join(parts)
     )
+    images = _images(approval)
+    return f"{header}\n{images}" if images else header
 
 
 def approval_request(approval: Approval) -> tuple[str, list[dict[str, Any]]]:
     """Text and blocks of the message that asks for a decision."""
     text = f"Approval needed: {approval.tool} requested by {approval.agent}"
+    if _images(approval):
+        text += " (images involved)"
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": {"type": "mrkdwn", "text": _header(approval)}},
         {"type": "section", "text": {"type": "mrkdwn", "text": _arguments(approval)}},

@@ -42,7 +42,15 @@ from app import __version__
 from app.core.net import Resolver, UnsafeHostError, ensure_public_host, system_resolver
 from app.security.secrets import read_secret
 
-from .base import NAME_PART_PATTERN, Tool, ToolAccess, ToolError, tool_name
+from .base import (
+    NAME_PART_PATTERN,
+    ReadRisk,
+    Tool,
+    ToolAccess,
+    ToolError,
+    ToolRisk,
+    tool_name,
+)
 from .schema import EMPTY_OBJECT_SCHEMA, check_schema
 
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
@@ -100,6 +108,10 @@ class RestOperation(BaseModel):
     path: str
     #: Default: ``read`` for GET, ``write`` for every other method.
     access: ToolAccess | None = None
+    #: What a GET that reads exposes: ``low`` (public information) or
+    #: ``sensitive`` (private data). Without it the operation is unclassified:
+    #: like a sensitive read, it needs approval in runs with images.
+    read_risk: ReadRisk | None = None
     input_schema: dict[str, Any] = Field(default_factory=lambda: dict(EMPTY_OBJECT_SCHEMA))
 
     @property
@@ -109,6 +121,12 @@ class RestOperation(BaseModel):
         return ToolAccess.READ if self.method == "GET" else ToolAccess.WRITE
 
     @property
+    def may_write(self) -> bool:
+        """Whether the operation can change data, whatever ``access`` says: a
+        method other than GET can, even when it is declared a read."""
+        return self.method != "GET" or self.effective_access is not ToolAccess.READ
+
+    @property
     def path_parameters(self) -> list[str]:
         return _PLACEHOLDER.findall(self.path)
 
@@ -116,6 +134,10 @@ class RestOperation(BaseModel):
     def _check(self) -> RestOperation:
         if not self.path.startswith("/") or "?" in self.path or "#" in self.path:
             raise ValueError(f"operation {self.name!r}: path must start with '/' and have no query")
+        if self.read_risk is not None and self.may_write:
+            raise ValueError(
+                f"operation {self.name!r}: read_risk is only for GET operations that read"
+            )
         check_schema(self.input_schema)
         properties = self.input_schema.get("properties", {})
         required = set(self.input_schema.get("required", []))
@@ -352,6 +374,11 @@ class RestOperationTool(Tool):
         self.description = description
         self.input_schema = operation.input_schema
         self.access = operation.effective_access
+        self.read_risk = operation.read_risk
+
+    @property
+    def risk(self) -> ToolRisk:
+        return ToolRisk.WRITE if self._operation.may_write else super().risk
 
     async def invoke(self, arguments: dict[str, Any]) -> Any:
         return await self._connector.request(self._operation, arguments)

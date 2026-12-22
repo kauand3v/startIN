@@ -1,10 +1,15 @@
+import ast
 import asyncio
+import inspect
 import json
+import sys
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from app.agents import AgentRegistry, AgentTask, GuardianAgent, GuardianPolicy
+from app.agents import guardian as guardian_module
 from app.orchestration import Orchestrator, Planner, RunStatus, TaskStatus
 
 from .conftest import FakeAgent, ScriptedClient
@@ -138,3 +143,20 @@ def test_secret_in_task_output_is_dropped_and_not_passed_on():
     assert writer.tasks == []
     assert run.guardian_findings[0].task_id == "find"
     assert secret not in run.model_dump_json()
+
+
+def test_the_guardian_uses_no_model():
+    """It is rules only: of the application it imports nothing but the
+    credential formats, it takes no client and it answers without awaiting."""
+    source = Path(guardian_module.__file__).read_text(encoding="utf-8")
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            imported.add("." * node.level + (node.module or ""))
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+    ours = {name for name in imported if name.split(".")[0] not in sys.stdlib_module_names}
+    assert ours == {"pydantic", "app.security.secrets"}
+    assert list(inspect.signature(GuardianAgent.__init__).parameters) == ["self", "policy"]
+    checks = [getattr(GuardianAgent, name) for name in dir(GuardianAgent) if "check" in name]
+    assert checks and not any(inspect.iscoroutinefunction(check) for check in checks)

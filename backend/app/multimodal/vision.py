@@ -4,9 +4,11 @@ With ``IMAGE_INPUT_ENABLED``, a run may be given attachments of its tenant
 (``POST /api/v1/runs`` with ``attachments``). Before that, the caller must
 accept the image processing notice (``/api/v1/vision/notice`` and
 ``/consent``), which names every model the images may be sent to: those of
-the agents that can see images (see :mod:`app.core.llm.capabilities`). A new
-model in any of those chains, or a new text, changes the notice's version
-and requires a new acceptance.
+the agents that can see images (see :mod:`app.core.llm.capabilities`). It
+also says who receives information derived from the images without being
+given them: the Reviewer, whose models it names, and the later runs of the
+conversation. A new model in any of those chains, or a new text, changes the
+notice's version and requires a new acceptance.
 
 :class:`AttachmentImages` reads a run's images from the attachment store
 when the run starts (:class:`app.orchestration.images.ImageLoader`); their
@@ -103,26 +105,71 @@ def endpoint_host(url: str) -> str:
     return f"{host}:{parts.port}" if parts.port else host
 
 
+def _reached_at(models: Sequence[str], endpoints: Mapping[str, str] | None) -> str:
+    """The hosts that ``models`` are reached at, by provider; ``""`` when unknown."""
+    providers = dict.fromkeys(ref.partition("/")[0] for ref in models)
+    return ", ".join(f"{endpoints[p]} ({p})" for p in providers if endpoints and p in endpoints)
+
+
+def _derived_text(
+    reviewer_models: Sequence[str] | None, endpoints: Mapping[str, str] | None
+) -> str:
+    """Who receives information derived from the images, but not the images."""
+    recipients = []
+    if reviewer_models is not None:
+        reviewer = "to the Reviewer, which reads each run's result and the labels of its images"
+        if reviewer_models:
+            hosts = _reached_at(reviewer_models, endpoints)
+            reviewer += f" (with one of these models: {', '.join(reviewer_models)}"
+            reviewer += f"; reached at {hosts})" if hosts else ")"
+        recipients.append(reviewer)
+    recipients.append(
+        "if the run belongs to a conversation, to the models of its later runs, which are given "
+        "the conversation's recent messages"
+    )
+    return (
+        "Information derived from the images (descriptions of them, text read from them and "
+        f"results based on them) is also sent, without the images, {'; and, '.join(recipients)}. "
+        "Later runs may use any model this server is configured with when they start (to plan, "
+        "carry out, review or search documents for them), including models not named here. "
+        + (
+            "Neither the Reviewer nor later runs automatically receive the original images."
+            if reviewer_models is not None
+            else "Later runs do not automatically receive the original images."
+        )
+    )
+
+
 def image_notice(
     destinations: Sequence[str],
     settings: MultimodalSettings,
     endpoints: Mapping[str, str] | None = None,
+    *,
+    reviewer_models: Sequence[str] | None = None,
 ) -> ProcessingNotice | None:
     """The processing notice for images sent to models; ``None`` when no
     agent can see images (then no run can be given any). ``endpoints`` maps
     a provider to the host its requests go to (see :func:`endpoint_host`):
     the notice names those of the providers it lists, so pointing a provider
-    at another endpoint changes the notice's version."""
+    at another endpoint changes the notice's version.
+
+    The notice separates two groups. ``destinations`` receive the images
+    themselves (and are the notice's ``providers``). The Reviewer
+    (``reviewer_models``; ``None``: results are not reviewed) and the later
+    runs of the conversation receive only information derived from them. The
+    models of later runs are described, not listed: they are whatever is
+    configured when those runs start."""
     if not destinations:
         return None
     models = ", ".join(destinations)
-    providers = list(dict.fromkeys(ref.partition("/")[0] for ref in destinations))
-    hosts = [f"{endpoints[p]} ({p})" for p in providers if endpoints and p in endpoints]
-    reached = f" They are reached at {', '.join(hosts)}." if hosts else ""
+    hosts = _reached_at(destinations, endpoints)
+    reached = f" They are reached at {hosts}." if hosts else ""
     text = (
         "Images you attach to a run are sent, with the run's prompts, to the AI model "
-        f"providers that run its tasks, among these models: {models}.{reached} Text that "
-        "appears in an image is read by those models. This server keeps a sanitised copy "
+        f"providers that run its tasks, among these models: {models}.{reached} Only those "
+        "models receive the images themselves. Text that appears in an image is read by "
+        f"those models. {_derived_text(reviewer_models, endpoints)} This server keeps a "
+        "sanitised copy "
         f"of each image (metadata removed, at most {settings.image_max_side} pixels on its "
         f"longest side) for {_days(settings.attachments_retention_days)}, or until you "
         "delete it or a conversation it was used in; a run's record keeps only a "

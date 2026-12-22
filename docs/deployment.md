@@ -203,8 +203,16 @@ which are sent to the models of the agents' chains that can see images. See
   and refuses runs with images (`422 model_lacks_vision`).
 - Callers accept the image processing notice first
   (`POST /api/v1/vision/consent`). Adding a model with vision to a chain,
-  or changing `IMAGE_NOTICE_EXTRA`, makes a new notice version that callers
-  must accept again.
+  changing the Reviewer's models, or changing `IMAGE_NOTICE_EXTRA`, makes a
+  new notice version that callers must accept again. So does upgrading to
+  the version whose notice names the Reviewer and later runs: runs with
+  images answer `428 consent_required` until each caller accepts it.
+- In a run with images, and in every later run of its conversation, tool
+  calls wait for approval even when the tools file says `false`, except
+  reads declared with `"read_risk": "low"`. Before turning the flag on (or
+  upgrading with it on), classify the `GET` operations of the tools file:
+  those without `read_risk` are held too. See
+  [multimodal.md](multimodal.md#approval-in-runs-that-involve-images).
 - Requests carrying images are larger (base64): check the providers'
   request size limits against `IMAGE_INPUT_MAX_PER_RUN` and
   `IMAGE_MAX_SIDE`.

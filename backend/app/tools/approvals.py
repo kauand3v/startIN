@@ -1,7 +1,8 @@
 """Human approval of tool calls.
 
 When an agent calls a tool that needs approval (see
-:class:`~app.tools.registry.ApprovalPolicy`), the call is **not run**. An
+:class:`~app.tools.registry.ApprovalPolicy` and, for runs that involve
+images, :func:`~app.tools.registry.floor_requires_approval`), the call is **not run**. An
 :class:`Approval` is stored with the exact tool and arguments, the agent
 is told that the action awaits approval, and the run carries on. A human
 then approves or rejects it (``/api/v1/approvals`` or Slack buttons):
@@ -11,6 +12,11 @@ then approves or rejects it (``/api/v1/approvals`` or Slack buttons):
   ``executed`` (with the result) or ``failed`` (with the error);
 - **reject**: nothing runs; the approval ends ``rejected``;
 - nobody decides within ``TOOL_APPROVAL_TTL_SECONDS``: it ends ``expired``.
+
+A request records whether images are involved (``run_has_images``,
+``conversation_has_image_history``, ``image_labels``), so whoever decides
+knows that it may come from text inside an image. It never holds an image,
+text read from one or an attachment id.
 
 Approving does not resume the run that asked: a run never waits for a
 human, so it cannot hold agent slots or time out while an approval is open.
@@ -42,6 +48,7 @@ from app.core.db import SQLiteDatabase
 from app.security.audit import AuditLog, AuditOutcome
 
 from .base import Tool, ToolAccess, ToolCallRecord, ToolCallStatus, ToolContext
+from .provenance import TEXT_ONLY, ImageProvenance
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +99,21 @@ class Approval(BaseModel):
     finished_at: datetime | None = None
     #: Where the request was announced (e.g. Slack channel and message ts).
     notification: dict[str, str] | None = None
+    run_has_images: bool | None = Field(
+        default=None,
+        description="Whether the run that asked was given images itself. Null: requested "
+        "before this was recorded.",
+    )
+    conversation_has_image_history: bool | None = Field(
+        default=None,
+        description="Whether another run of its conversation was given images, so the request "
+        "may come from text derived from them, even when this run was given none. Null: "
+        "requested before this was recorded.",
+    )
+    image_labels: list[str] = Field(
+        default_factory=list,
+        description="Labels (A1, A2...) of the images the run itself was given.",
+    )
 
 
 class ApprovalNotFoundError(LookupError):
@@ -336,9 +358,15 @@ class ApprovalService:
         self._runner = runner
 
     async def request(
-        self, tool: Tool, arguments: dict[str, Any], context: ToolContext
+        self,
+        tool: Tool,
+        arguments: dict[str, Any],
+        context: ToolContext,
+        *,
+        provenance: ImageProvenance = TEXT_ONLY,
     ) -> Approval:
-        """Store a pending approval for ``tool`` with ``arguments`` and announce it."""
+        """Store a pending approval for ``tool`` with ``arguments`` and announce
+        it, with whether images are involved (``provenance``)."""
         now = self._clock()
         approval = Approval(
             tool=tool.name,
@@ -350,6 +378,9 @@ class ApprovalService:
             task_id=context.task_id,
             created_at=now,
             expires_at=now + self.ttl,
+            run_has_images=provenance.run_has_images,
+            conversation_has_image_history=provenance.conversation_has_image_history,
+            image_labels=list(provenance.image_labels),
         )
         self.store.add(approval)
         logger.info(

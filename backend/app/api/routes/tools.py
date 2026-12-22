@@ -4,12 +4,15 @@ Mounted when ``TOOLS_ENABLED=true`` (which needs the runs API and uses its
 authentication).
 
 - ``GET /api/v1/tools``: the configured tools, their schemas, whether calls
-  need approval and which agents may call them. A tenant sees only the tools
+  need approval, their risk (in runs that involve images, every tool but a
+  ``low_risk_read`` needs approval) and which agents may call them. A tenant sees only the tools
   and agents its runs may use (owned tools, tenant permissions); the shared
   key without ``X-Tenant-ID`` sees the whole configuration.
 - ``/api/v1/approvals``: approval requests made by agents' tool calls. List
   and read them, then approve (the tool runs with the stored arguments and
-  the answer carries the outcome) or reject. Like runs, approvals belong to
+  the answer carries the outcome) or reject. Each says whether images are
+  involved (``run_has_images``, ``conversation_has_image_history``,
+  ``image_labels``). Like runs, approvals belong to
   the tenant of the run that asked (``X-Tenant-ID``); other tenants' answer
   ``404``. A request that is no longer pending answers ``409``.
 
@@ -45,6 +48,7 @@ from app.tools import (
     ToolAccess,
     ToolExecutor,
     Tooling,
+    ToolRisk,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["tools"], dependencies=[Depends(authenticate)])
@@ -56,6 +60,11 @@ class ToolInfo(BaseModel):
     description: str
     access: ToolAccess
     requires_approval: bool
+    risk: ToolRisk = Field(
+        description="What the server says the tool can do. In a run with images, and in the "
+        "later runs of its conversation, calls of every tool but a low_risk_read need "
+        "approval, whatever requires_approval says.",
+    )
     agents: list[str]
     input_schema: dict[str, Any]
 
@@ -97,6 +106,7 @@ def _info(executor: ToolExecutor, tool: Tool, agents: list[str]) -> ToolInfo:
         description=tool.description,
         access=tool.access,
         requires_approval=executor.policy.requires_approval(tool),
+        risk=tool.risk,
         agents=agents,
         input_schema=tool.input_schema,
     )
