@@ -6,6 +6,9 @@ unsupported claims. When the output cites document passages, the Reviewer
 also receives the cited passages and checks that each cited claim is
 supported by its passage ("supporting evidence" in the spec). It only sees
 the passages that were cited, not the whole documents.
+
+It never sees images, nor text extracted from them. The review of a run that
+involves images says so (``Review.image_content_checked`` is ``False``).
 """
 
 from __future__ import annotations
@@ -56,6 +59,13 @@ class Review(BaseModel):
     verdict: ReviewVerdict
     model: str | None = None
     usage: Usage = Field(default_factory=Usage)
+    #: Set by the orchestrator, never read from the model's answer.
+    image_content_checked: bool | None = Field(
+        default=None,
+        description="Scope of the review. False: images are involved (given to this run or to "
+        "another run of its conversation) and the Reviewer did not see them, so its verdict "
+        "says nothing about what the result claims they show. Null: no images are involved.",
+    )
 
 
 class ReviewerAgent:
@@ -72,6 +82,12 @@ class ReviewerAgent:
         self._client = client
         self._model = model
         self._max_tokens = max_tokens
+
+    def models(self) -> list[str]:
+        """The models that may review a result, in order (none when the
+        client cannot tell, e.g. a client without a router)."""
+        chain = getattr(self._client, "chain", None)
+        return [str(ref) for ref in chain(self._model)] if callable(chain) else []
 
     async def review(self, objective: str, result: str, sources: Sequence[Citation] = ()) -> Review:
         system = REVIEWER_PROMPT + (REVIEWER_SOURCES_PROMPT if sources else "")

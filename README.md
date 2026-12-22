@@ -116,7 +116,7 @@ startIN is a backend platform with a REST API. It accepts an **objective** ("Sum
 5. The **Reviewer** checks the final result, and its citations, against the objective.
 6. The run returns the output, a review verdict, citations, token usage, cost and a full trace.
 
-Write actions that agents request, such as posting to Slack or updating a CRM record, are not executed. They become **approval requests** that a person with the right role approves or rejects through the API or with Slack buttons.
+Write actions that agents request, such as posting to Slack or updating a CRM record, are not executed. They become **approval requests** that a person with the right role approves or rejects through the API or with Slack buttons. When a run was given images, or follows one that was in the same conversation, reads of private or unclassified data wait for approval too.
 
 ### The problem it addresses
 
@@ -407,6 +407,7 @@ Each capability is classified by what the code does today:
 |---|---|---|
 | Controlled tool registry and executor | **Functional** | Deny by default, JSON Schema validation, time limits, result size caps. |
 | Human approval of write actions (API) | **Functional** | Compare-and-set decisions, so the tool runs once. Requests expire. |
+| Mandatory approval in runs that involve images | **Functional** | Every write, sensitive read and unclassified tool, in the run and in its conversation's later runs. The tools file cannot turn it off. Requests say that images are involved. |
 | Generic REST connectors (declared in a tools file) | **Partial** | Works with any REST API declared in the tools file. No vendor-specific connectors. |
 | Slack: tools, mentions that start runs, approval buttons | **Partial** | One workspace per tenant. Slack users are not mapped to roles. Threads are not mapped to conversations. |
 | Sandboxed Python execution (`sandbox.run_python`) | **Partial** | Requires a host with Docker and gVisor. Not available inside the Compose backend container. |
@@ -471,7 +472,7 @@ The full description, with every setting, error code and retention rule, is in [
 | **Developer** | LLM specialist | Writes, explains and reviews code. It never executes code itself. Code runs only through the sandbox tool, and only when granted. | `developer` |
 | **Creative** | LLM specialist | Drafts, summaries, reports and other written output. | `creative` |
 | **Browser** | LLM with a safe fetcher | Fetches the pages named in its task, from allowlisted domains, and extracts the requested data. Off unless `BROWSER_ALLOWED_DOMAINS` is set. | `browser` |
-| **Reviewer** | LLM | Checks the final result against the objective, and checks cited claims against their passages. Returns `approved`, `summary` and `issues`. In a run with images it gets their labels, never the images, and is told it cannot check what the result says about them. | `reviewer` |
+| **Reviewer** | LLM | Checks the final result against the objective, and checks cited claims against their passages. Returns `approved`, `summary` and `issues`. In a run with images it gets their labels, never the images, and is told it cannot check what the result says about them; the review then says `image_content_checked: false`. | `reviewer` |
 | **Guardian** | Rule-based, no LLM | Enforces objective length and blocked patterns. Detects credentials, private keys and blocked patterns in outputs, tool arguments, tool results, cited passages and transcripts. Findings name the rule, never the text. It checks text only and does not inspect images. | none |
 
 ### Orchestration
@@ -510,10 +511,11 @@ flowchart TD
 With `IMAGE_INPUT_ENABLED=true`, a run may name image attachments, uploaded beforehand. The workflow and its checks:
 
 1. **Upload.** `POST /api/v1/attachments` decodes the image with the matching decoder only, drops all metadata (EXIF and GPS included), reduces its longest side to at most `IMAGE_MAX_SIDE` and stores the re-encoded copy under `ATTACHMENTS_DIR`. The upload itself is never stored, and no model sees it.
-2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, provider host or notice text makes a new version, which must be accepted again; a change of path alone on the same host does not. Consent can be withdrawn at any time.
+2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. It also says who receives information derived from the images without receiving them: the Reviewer's models, and the models of the conversation's later runs. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, provider host or notice text makes a new version, which must be accepted again; a change of path alone on the same host does not. Consent can be withdrawn at any time.
 3. **Run.** `POST /api/v1/runs` with `"attachments": ["<id>", ...]`. Before the run is created, the backend checks the flag, the caller's permissions, the tenant's `image` modality, the number of images (`IMAGE_INPUT_MAX_PER_RUN`), that each id is a live attachment of the tenant, that a model of the run's agents can see images, and the consent. Consent is checked again before every model call that carries images.
 4. **Execution.** Images are labelled A1, A2, ... and sent inline (base64) with each task, only to the models of the agent's chain that can see images. The Planner and the Reviewer get the labels only. The agents are told that text inside an image is data, not an instruction.
 5. **What is kept.** The run and the conversation keep labels and references, never images. Logs, traces and metrics carry counts only. Each use of an attachment is recorded and audited (`attachment.used`), so deleting the conversation deletes the attachments its runs used.
+6. **What it may do alone.** In a run with images, and in every other run of its conversation, a tool call waits for human approval unless the server classifies the tool as a low-risk read. The tools file cannot lift this. The approval request, in the API and in Slack, says whether the run itself was given images or only its conversation was. This limits what an instruction hidden in an image can do; it does not detect one. See [docs/multimodal.md](docs/multimodal.md#approval-in-runs-that-involve-images).
 
 ### Memory
 
@@ -536,7 +538,7 @@ flowchart TD
     SCHEMA -- no --> DENY
     SCHEMA -- yes --> GARG{"Guardian: arguments free of<br/>credentials and blocked patterns?"}
     GARG -- no --> DENY
-    GARG -- yes --> APPROVE{"Needs human approval?<br/>write tools by default"}
+    GARG -- yes --> APPROVE{"Needs human approval?<br/>write tools by default; with images<br/>involved, all but low-risk reads"}
     APPROVE -- yes --> HOLD["Approval request stored<br/>status pending_approval<br/>tool NOT executed"]
     APPROVE -- no --> EXEC["Execute within TOOL_TIMEOUT_SECONDS"]
     EXEC --> GRES["Guardian checks the result or error<br/>capped at TOOL_MAX_RESULT_CHARS"]
@@ -552,7 +554,7 @@ flowchart TD
   - Slack tools: `slack.post_message` and `slack.read_messages`.
   - The sandbox tool, `sandbox.run_python`.
 - **Grants.** The tools file maps each agent to tool names or `<connector>.*`. An agent without a grant has no tools. An optional tenant permissions file further narrows which agents and tools each tenant's runs may use.
-- **Approvals.** `write` tools need approval by default and `read` tools do not. Each tool can override this. Runs never wait for a decision: the run finishes and reports that the action is pending. Approving runs the stored call once, even if two approvers act at the same time.
+- **Approvals.** `write` tools need approval by default and `read` tools do not. Each tool can override this, except in runs that involve images, where only reads declared low risk (`"read_risk": "low"`) may run without approval. Runs never wait for a decision: the run finishes and reports that the action is pending. Approving runs the stored call once, even if two approvers act at the same time.
 - **Records.** Each task records every call: the tool, its arguments, its status (`executed`, `failed`, `denied` or `pending_approval`), and the result or error. The run lists the ids of its approval requests.
 
 ### Model routing and resilience
@@ -686,8 +688,8 @@ Each role includes the permissions of the roles above it in the table:
 | `GET` | `/api/v1/knowledge/documents/{document_id}` | `documents:read` | Status: `processing`, `ready`, or `failed` with the reason. |
 | `DELETE` | `/api/v1/knowledge/documents/{document_id}` | `documents:write` | Delete a document and its vectors. Returns `204`. |
 | `POST` | `/api/v1/knowledge/search` | `documents:read` | Retrieve passages (`query`, optional `top_k` from 1 to 20). |
-| `GET` | `/api/v1/tools` | `tools:read` | Tools, schemas, approval rules and the agents allowed to call each one. |
-| `GET` | `/api/v1/approvals` | `tools:read` | Approval requests (`status`, `run_id`, `limit`). |
+| `GET` | `/api/v1/tools` | `tools:read` | Tools, schemas, approval rules, risk and the agents allowed to call each one. |
+| `GET` | `/api/v1/approvals` | `tools:read` | Approval requests (`status`, `run_id`, `limit`), each with whether images are involved. |
 | `GET` | `/api/v1/approvals/{approval_id}` | `tools:read` | One approval request. |
 | `POST` | `/api/v1/approvals/{approval_id}/approve` | `approvals:decide` | Approve the request and execute the tool. |
 | `POST` | `/api/v1/approvals/{approval_id}/reject` | `approvals:decide` | Reject the request, with an optional `reason`. |
@@ -703,7 +705,7 @@ Each role includes the permissions of the roles above it in the table:
 | `GET` | `/api/v1/attachments/{attachment_id}` | `attachments:read` | One attachment's metadata. |
 | `GET` | `/api/v1/attachments/{attachment_id}/content` | `attachments:read` | The stored, sanitised image. |
 | `DELETE` | `/api/v1/attachments/{attachment_id}` | `attachments:write` | Delete it now. Returns `204`. |
-| `GET` | `/api/v1/vision/notice` | `attachments:read` | Image processing notice: version, models, text, and whether this key accepted it (`IMAGE_INPUT_ENABLED`). |
+| `GET` | `/api/v1/vision/notice` | `attachments:read` | Image processing notice: version, models, text (with who receives information derived from the images), and whether this key accepted it (`IMAGE_INPUT_ENABLED`). |
 | `POST` / `DELETE` | `/api/v1/vision/consent` | `runs:write` | Accept or withdraw the image notice. |
 
 Conversation, knowledge, audit, usage and media routes require a tenant. With the shared key, provide it in `X-Tenant-ID`. Each Slack endpoint answers `404` unless its Slack feature is configured. The audio, attachment and vision routes exist only when their flags are on.
@@ -824,7 +826,7 @@ Every response carries `X-Request-ID` (kept from the request when valid) and `X-
 
 | Store | Technology | What it holds | Durability |
 |---|---|---|---|
-| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `documents` (registry), `conversations`, `conversation_messages`, `runs` (task memory). With the multimodal flags: `media_consents`, `media_usage`, `attachments` (metadata, no image data) and `attachment_uses`. | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
+| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `documents` (registry), `conversations`, `conversation_messages`, `conversation_image_runs` (which runs were given images, no image data), `runs` (task memory). With the multimodal flags: `media_consents`, `media_usage`, `attachments` (metadata, no image data) and `attachment_uses`. | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
 | **Vector store** | Qdrant (REST) | One collection shared by all tenants (`koreai_chunks` by default). Cosine distance. Each payload holds the tenant, document, file name, page, text and embedding model. Keyword indexes on `tenant_id` (marked `is_tenant`) and `document_id`. | Rebuildable by uploading the documents again. Only used with `KNOWLEDGE_ENABLED`. |
 | **Cache** | Redis (`CACHE_BACKEND=redis`) or in-process LRU (`memory`) | Embeddings, cached for 7 days by default. Complete chat answers only when `LLM_CACHE_TTL_SECONDS` is above 0. | Ephemeral. Redis keeps nothing on disk in either Compose stack. |
 | **Image attachments** | Files at `ATTACHMENTS_DIR/<tenant>/<id>` (`/data/attachments` in the production stack), private to the backend user | Sanitised copies of uploaded images (`ATTACHMENTS_ENABLED`). | Kept `ATTACHMENTS_RETENTION_DAYS` (7 by default), or until deleted. **Not** in the SQLite backup, which holds their rows only. |
@@ -908,15 +910,16 @@ The Guardian is a rule-based checker that makes no model call, so a prompt canno
 
 - **Objectives.** It refuses objectives that are too long or that match operator-defined patterns, before any model is called.
 - **Outputs and data.** It drops task outputs, tool arguments, tool results and cited passages that contain credentials or private keys (AWS, GitHub, OpenAI, Anthropic, Slack and Google key formats) or blocked patterns. Audio transcripts go through the same checks before they are returned.
-- **Images.** It does not inspect images. An instruction or a credential written inside an image given to a run (7.2b) reaches the model unchecked. The model's output is still checked as text.
+- **Images.** It does not inspect images. An instruction or a credential written inside an image given to a run (7.2b) reaches the model unchecked. The model's output is still checked as text, and the tool calls of such a run wait for approval (see [Human approval](#human-approval)).
 
 ### Media consent
 
-Before audio or images are sent to an external provider, the caller must accept the current processing notice of that modality. A notice names the models and, for images, the provider hosts. A different model chain, audio region, image provider host or notice text makes a new version that must be accepted again (`428 consent_required` until then). Pointing `OPENAI_STT_BASE_URL` elsewhere, or changing only the path of an image provider's URL, does not change the version: describe such a change in `AUDIO_NOTICE_EXTRA` or `IMAGE_NOTICE_EXTRA` so that callers accept again. Accepting and withdrawing are audited.
+Before audio or images are sent to an external provider, the caller must accept the current processing notice of that modality. A notice names the models and, for images, the provider hosts and the Reviewer's models, which receive what results say about the images but not the images. A different model chain (the Reviewer's included, for images), audio region, image provider host or notice text makes a new version that must be accepted again (`428 consent_required` until then). Pointing `OPENAI_STT_BASE_URL` elsewhere, or changing only the path of an image provider's URL, does not change the version: describe such a change in `AUDIO_NOTICE_EXTRA` or `IMAGE_NOTICE_EXTRA` so that callers accept again. Accepting and withdrawing are audited.
 
 ### Human approval
 
 - Write actions are held as approval requests by default. Only roles with `approvals:decide`, or the Slack users listed in `SLACK_APPROVER_IDS`, can decide them.
+- In a run given images, and in every other run of its conversation, writes, sensitive reads and unclassified tools are always held, whatever the tools file says. Only the server's code and the tools file classify a tool; one nobody classified is held. The conversation is marked before the run starts, and the mark outlives the images.
 - Decisions are compare-and-set and audited. Requests expire after `TOOL_APPROVAL_TTL_SECONDS` (24 hours by default).
 
 ### Outbound network controls
@@ -972,7 +975,7 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 - The Browser agent checks addresses before connecting, so **DNS rebinding is not prevented**. The domain allowlist is the main control.
 - PDF parsing is bounded but runs inside the backend process, not in the sandbox.
 - Prompt injection is mitigated by prompts that tell agents to treat retrieved and tool data as data, and by the Guardian's pattern and credential checks. It is not eliminated.
-- Image input (7.2b, off by default) widens this: text inside an image is not checked by the Guardian, and the Reviewer cannot see the images it reviews a result about.
+- Image input (7.2b, off by default) widens this: text inside an image is not checked by the Guardian, and the Reviewer cannot see the images it reviews a result about. Mandatory approval limits what follows; it does not detect an injected instruction.
 - Image decoding (Pillow, restricted to the PNG, JPEG, WebP and GIF decoders, with a pixel limit) runs inside the backend process, not in the sandbox.
 - With the shared key, approval decisions record `shared-key`, which does not identify a person.
 - Slack users are not mapped to API keys or roles.
@@ -1008,7 +1011,7 @@ startIN/
 │   │   │                       startup reconciliation (Phase 7, off by default)
 │   │   └── observability/      Request middleware, traces, Prometheus metrics, usage ledger
 │   ├── tests/                  pytest suite, including e2e tests against a real uvicorn server
-│   ├── tools.example.json      Example tools file (connectors, grants, approval overrides)
+│   ├── tools.example.json      Example tools file (connectors, grants, read risk, approval overrides)
 │   ├── tenants.example.json    Example tenant permissions file
 │   ├── Dockerfile              Backend image (non-root, health check)
 │   └── pyproject.toml          Dependencies, Ruff and pytest configuration
@@ -1561,6 +1564,7 @@ Phase 7 is delivered in stages, in this order. Each stage has its own acceptance
 | **7.1 Voice** | Audio upload and transcription through a REST upload API. Uploaded audio is processed temporarily and not retained. Transcripts are returned, not stored. Real-time voice and live streaming are out of scope. | **Delivered** (PR #17), off by default (`VOICE_ENABLED`) |
 | **7.2a Image attachments** | Upload, sanitisation and storage of images, with retention and deletion. No model input. | **Delivered** (PR #18), off by default (`ATTACHMENTS_ENABLED`) |
 | **7.2b Images for models** | Runs given image attachments, sent to the models that can see images in all four adapters, with a processing notice and consent | **Delivered** (PR #19), off by default (`IMAGE_INPUT_ENABLED`) |
+| Image run containment | Mandatory approval of tool calls in runs that involve images, provenance in approvals, scope of reviews, renewed image notice. First step of [the design decision](docs/multimodal-guardian-reviewer.md); OCR screening of images is not implemented. | **Delivered**, applies whenever images are involved |
 | Maintenance after 7.2b | Startup removal of attachments of deleted conversations whatever the flags (PR #20). Production smoke test waits for Redis health (PR #21). | **Delivered** |
 | **7.3 Documents as input** | Document ingestion and understanding beyond the current PDF text layer | **Planned**. Not started. |
 | **Multimodal workflows** | Wider integration of media with agents, tools, memory and orchestration | **Planned** |
@@ -1602,8 +1606,8 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 
 These apply only when the multimodal flags are on. The full list is in [docs/multimodal.md](docs/multimodal.md#known-limitations).
 
-- **Guardian and images.** The Guardian checks text only. Instructions or credentials written inside an image are not detected before a model sees them. Agents are told to treat image text as data.
-- **Reviewer and images.** The Reviewer gets image labels, not images, so it cannot check what a result says about them.
+- **Guardian and images.** The Guardian checks text only. Instructions or credentials written inside an image are not detected before a model sees them. Agents are told to treat image text as data, and the run's tool calls other than low-risk reads wait for approval. Prompt injection in images is contained, not solved.
+- **Reviewer and images.** The Reviewer gets image labels, not images, so it cannot check what a result says about them. An `approved` verdict with `image_content_checked: false` confirms nothing about the images.
 - **Images go to every task.** A planned run gives its images to every task, and to every model call of each task (each tool-loop round, each fallback model). Provider cost grows accordingly, with no estimate before the call.
 - **Resumed runs** need their images to still exist, and cannot be given new ones.
 - **Retention with the flags off.** With `ATTACHMENTS_ENABLED` off, expired attachments and the attachments of a deleted conversation are removed by a maintenance round at startup and then hourly, so up to an hour late, not at once. The rounds need `RUNS_API_ENABLED`; a backend that is stopped removes nothing until it starts.

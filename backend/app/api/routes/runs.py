@@ -40,7 +40,11 @@ attachments of the tenant that the agents are given with the objective,
 labelled A1, A2... in the order given. See :mod:`app.api.image_runs` for
 the checks (permission, tenant modality, limit, vision, consent) and their
 errors. The run keeps references to them (``attachments``), never the
-images; resuming it needs them still to exist (``409`` otherwise).
+images; resuming it needs them still to exist (``409`` otherwise). In such a
+run, and in the later runs of its conversation
+(``conversation_has_image_history``), tool calls other than low-risk reads
+wait for approval, and the review says that the images were not checked
+(``review.image_content_checked``).
 """
 
 from __future__ import annotations
@@ -58,13 +62,18 @@ from app.api.deps import (
     get_orchestrator,
     require,
 )
-from app.api.image_runs import record_use, resolve_attachments, resume_conflict
+from app.api.image_runs import (
+    history_not_recorded,
+    record_use,
+    resolve_attachments,
+    resume_conflict,
+)
 from app.core.config import Settings, get_settings
 from app.core.lifecycle import ShuttingDownError
 from app.multimodal import AttachmentNotFoundError
 from app.observability.metrics import Metrics
 from app.observability.tracing import Span
-from app.orchestration import Orchestrator, Run, RunStatus
+from app.orchestration import ImageHistoryError, Orchestrator, Run, RunStatus
 from app.security import Permission
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"], dependencies=[Depends(authenticate)])
@@ -163,6 +172,8 @@ async def start_run(
         )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except ImageHistoryError:
+        raise history_not_recorded() from None
     except LookupError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     except ValueError as exc:
@@ -310,6 +321,8 @@ async def resume_run(
         )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    except ImageHistoryError:
+        raise history_not_recorded() from None
     except (LookupError, ValueError) as exc:
         # e.g. the run's conversation was deleted since it ran.
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

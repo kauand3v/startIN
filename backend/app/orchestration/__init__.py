@@ -12,6 +12,7 @@ from .config import OrchestrationSettings
 from .engine import ConversationMemory, Orchestrator, aggregate, build_orchestrator
 from .images import (
     AttachmentUnavailableError,
+    ImageHistoryError,
     ImageInputError,
     ImageLoader,
     RunAttachment,
@@ -31,6 +32,7 @@ from .state import (
 __all__ = [
     "AttachmentUnavailableError",
     "ConversationMemory",
+    "ImageHistoryError",
     "ImageInputError",
     "ImageLoader",
     "InMemoryRunStore",

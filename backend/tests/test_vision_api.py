@@ -568,6 +568,40 @@ def test_default_services_wire_image_input(tmp_path, clean_env):
         asyncio.run(off.close())
 
 
+def test_default_services_name_the_reviewer_and_mark_conversations(tmp_path, clean_env):
+    clean_env.setenv("DEFAULT_MODEL", "openai/gpt-4o")
+    clean_env.setenv("OPENAI_API_KEY", "sk-test")
+    clean_env.setenv("MODEL_ROUTES", '{"reviewer": ["ollama/llama3.1", "openai/gpt-3.5-turbo"]}')
+    clean_env.setenv("OLLAMA_BASE_URL", "http://ollama.internal:11434")
+    flags = default_flags(tmp_path, image_input_enabled=True, memory_enabled=True)
+    services = default_services(flags)
+    try:
+        assert services.orchestrator.reviewer_models() == [
+            "ollama/llama3.1",
+            "openai/gpt-3.5-turbo",
+        ]
+        notice = services.multimodal.image_notice
+        assert notice.providers == ("openai/gpt-4o",)
+        assert (
+            "(with one of these models: ollama/llama3.1, openai/gpt-3.5-turbo; reached at "
+            "ollama.internal:11434 (ollama), api.openai.com (openai))"
+        ) in notice.text
+        assert services.orchestrator.memory is services.conversations
+        conversation = services.conversations.create("acme")
+        assert services.conversations.mark_images("acme", conversation.id, run_id="r1")
+    finally:
+        asyncio.run(services.close())
+
+    clean_env.setenv("REVIEW_RESULTS", "false")
+    services = default_services(flags)
+    try:
+        assert services.orchestrator.reviewer_models() is None
+        assert "Reviewer" not in services.multimodal.image_notice.text
+        assert services.conversations.has_image_history("acme", conversation.id)
+    finally:
+        asyncio.run(services.close())
+
+
 def test_without_a_model_that_sees_images_runs_get_none(tmp_path, clean_env, caplog):
     clean_env.setenv("DEFAULT_MODEL", "ollama/llama3.1")
     flags = default_flags(tmp_path, image_input_enabled=True)

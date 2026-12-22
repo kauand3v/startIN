@@ -6,7 +6,14 @@ import pytest
 
 from app.integrations.slack import SlackApprovalNotifier, SlackInteractionHandler
 from app.integrations.slack.messages import APPROVE_ACTION, REJECT_ACTION
-from app.tools import ApprovalService, ApprovalStatus, InMemoryApprovalStore, ToolAccess
+from app.tools import (
+    ApprovalService,
+    ApprovalStatus,
+    ImageProvenance,
+    InMemoryApprovalStore,
+    ToolAccess,
+    use_image_provenance,
+)
 from tests.tools.conftest import Clock, EchoTool, call, context, make_executor
 
 from .conftest import FakeSlack, slack_settings
@@ -138,3 +145,67 @@ def test_unknown_requests_and_other_actions(world):
     asyncio.run(handler.process({"type": "block_actions", "actions": [{"action_id": "other"}]}))
     asyncio.run(handler.process({"type": "view_submission"}))
     assert tool.calls == []
+
+
+def request_with(executor, provenance: ImageProvenance) -> str:
+    async def go():
+        with use_image_provenance(lambda: provenance):
+            return await executor.call(call("demo__send", text="hi"), context(tenant_id="acme"))
+
+    return asyncio.run(go()).approval_id
+
+
+@pytest.mark.parametrize(
+    ("provenance", "said", "not_said"),
+    [
+        (
+            ImageProvenance(run_has_images=True, image_labels=("A1", "A2")),
+            "this run was given images (A1, A2).",
+            "conversation",
+        ),
+        (
+            ImageProvenance(conversation_has_image_history=True),
+            "this run was given none, but another run of its conversation was.",
+            "A1",
+        ),
+        (
+            ImageProvenance(
+                run_has_images=True, conversation_has_image_history=True, image_labels=("A1",)
+            ),
+            "this run was given images (A1), and so was another run of its conversation.",
+            "none",
+        ),
+    ],
+    ids=["direct", "inherited", "both"],
+)
+def test_the_message_says_how_images_are_involved(world, provenance, said, not_said):
+    slack, service, executor, _, handler, _ = world
+    approval_id = request_with(executor, provenance)
+
+    (message,) = slack.sent("chat.postMessage")
+    header, _arguments, _actions = message["blocks"]
+    assert f"*Images:* {said}" in header["text"]["text"]
+    assert not_said not in header["text"]["text"].split("*Images:*")[1]
+    assert message["text"].endswith("(images involved)")
+    # Slack says what the stored approval, which the API serves, says.
+    approval = service.get(approval_id, any_tenant=True)
+    assert (
+        approval.run_has_images,
+        approval.conversation_has_image_history,
+        tuple(approval.image_labels),
+    ) == (
+        provenance.run_has_images,
+        provenance.conversation_has_image_history,
+        provenance.image_labels,
+    )
+
+    press(handler, approval_id)
+    (update,) = slack.sent("chat.update")
+    assert f"*Images:* {said}" in update["blocks"][0]["text"]["text"]
+
+
+def test_a_request_without_images_does_not_mention_them(world):
+    slack, _, executor, *_ = world
+    request(executor)
+    (message,) = slack.sent("chat.postMessage")
+    assert "image" not in str(message).lower()

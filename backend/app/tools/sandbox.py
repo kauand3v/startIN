@@ -5,7 +5,9 @@ network and no host files (see :mod:`app.security.sandbox`), so it cannot
 change an external system. Like every tool it goes through the tool
 executor: only agents granted it in the tools file can call it, the Guardian
 checks the code before it runs and the output before the model sees it, and
-``requires_approval`` can put every run behind a human approval.
+``requires_approval`` can put every run behind a human approval. It reaches
+no data but what the agent already has, so it is a low-risk read: it stays
+automatic in runs with images.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Any
 
 from app.security.sandbox import DockerSandbox, SandboxError, SandboxSettings
 
-from .base import Tool, ToolAccess, ToolError
+from .base import ReadRisk, Tool, ToolAccess, ToolError
 
 SANDBOX_CONNECTOR = "sandbox"
 
@@ -22,6 +24,7 @@ SANDBOX_CONNECTOR = "sandbox"
 class PythonSandboxTool(Tool):
     name = "sandbox.run_python"
     access = ToolAccess.READ
+    read_risk = ReadRisk.LOW
 
     def __init__(self, sandbox: DockerSandbox):
         self.sandbox = sandbox

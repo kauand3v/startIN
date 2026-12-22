@@ -11,7 +11,11 @@ For each call an agent makes, :class:`ToolExecutor`, in this order:
 3. asks the Guardian to check the arguments (credentials, blocked patterns),
    so an agent cannot send a secret it saw to an external system;
 4. if the approval policy says so, stores an approval request and returns
-   ``pending_approval`` without running anything;
+   ``pending_approval`` without running anything. In a run with images, or a
+   later run of its conversation, the approval floor
+   (:func:`~app.tools.registry.floor_requires_approval`) holds every call but
+   low-risk reads as well, whatever the policy says; a call is refused when
+   it cannot be told whether the run is one of those;
 5. otherwise runs the tool within ``TOOL_TIMEOUT_SECONDS``;
 6. asks the Guardian to check the result before the model sees it, and caps
    it at ``TOOL_MAX_RESULT_CHARS``.
@@ -50,7 +54,13 @@ from .base import (
     ToolError,
     model_name,
 )
-from .registry import ApprovalPolicy, ToolPermissions, ToolRegistry
+from .provenance import ImageProvenance, current_image_provenance, involves_images
+from .registry import (
+    ApprovalPolicy,
+    ToolPermissions,
+    ToolRegistry,
+    floor_requires_approval,
+)
 from .schema import argument_errors
 
 logger = logging.getLogger(__name__)
@@ -164,6 +174,14 @@ class ToolExecutor:
         permissions = self.tenant_permissions
         return permissions is None or permissions.allows_tool(tenant_id, tool.name)
 
+    def requires_approval(self, tool: Tool, provenance: ImageProvenance | None) -> bool:
+        """Whether a call of ``tool`` is held for a human: the approval policy,
+        and the floor of runs that involve images (``None``: not known, so the
+        floor applies)."""
+        return self.policy.requires_approval(tool) or (
+            involves_images(provenance) and floor_requires_approval(tool)
+        )
+
     async def call(self, call: ToolCall, context: ToolContext) -> ToolCallRecord:
         """Run (or hold for approval) one tool call made by ``context.agent``."""
         started = time.perf_counter()
@@ -180,8 +198,13 @@ class ToolExecutor:
             else:
                 record = self._precheck(tool, call.arguments, context)
                 if record is None:
-                    if self.policy.requires_approval(tool):
-                        record = await self._hold(tool, call.arguments, context)
+                    provenance = current_image_provenance()
+                    if provenance is None:
+                        record = _denied(
+                            tool.name, "not run: cannot tell whether the run involves images"
+                        )
+                    elif self.requires_approval(tool, provenance):
+                        record = await self._hold(tool, call.arguments, context, provenance)
                     else:
                         record = await self._invoke(tool, call.arguments, context)
             call_span.set(status=record.status.value, approval_id=record.approval_id)
@@ -235,13 +258,17 @@ class ToolExecutor:
         return None
 
     async def _hold(
-        self, tool: Tool, arguments: dict[str, Any], context: ToolContext
+        self,
+        tool: Tool,
+        arguments: dict[str, Any],
+        context: ToolContext,
+        provenance: ImageProvenance,
     ) -> ToolCallRecord:
         if self.approvals is None:
             return _denied(
                 tool.name, "this tool needs human approval, but approvals are not configured"
             )
-        approval = await self.approvals.request(tool, arguments, context)
+        approval = await self.approvals.request(tool, arguments, context, provenance=provenance)
         return ToolCallRecord(
             tool=tool.name,
             arguments=arguments,
@@ -362,9 +389,10 @@ class AgentToolbox:
         Only the tools runs of ``tenant_id`` may use (see :meth:`tools_for`).
         """
         definitions = []
+        provenance = current_image_provenance()
         for tool in self.tools_for(tenant_id):
             description = tool.description.strip()
-            if self.executor.policy.requires_approval(tool):
+            if self.executor.requires_approval(tool, provenance):
                 description += " (Needs human approval: the call is held, not run.)"
             definitions.append(
                 ToolDefinition(
@@ -384,11 +412,13 @@ class AgentToolbox:
         if not tools:
             return "No tools."
         parts = []
+        provenance = current_image_provenance()
         for tool in tools:
             description = " ".join(tool.description.split())
             if len(description) > _DESCRIPTION_FOR_PLANNER:
                 description = description[: _DESCRIPTION_FOR_PLANNER - 3] + "..."
-            note = ", needs approval" if self.executor.policy.requires_approval(tool) else ""
+            held = self.executor.requires_approval(tool, provenance)
+            note = ", needs approval" if held else ""
             parts.append(f"{tool.name} ({tool.access.value}{note}: {description})")
         return "Tools: " + "; ".join(parts) + "."
 

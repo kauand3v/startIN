@@ -319,7 +319,8 @@ through `ToolExecutor`, results go back to the model, bounded by
 2. Validates arguments against the tool's JSON Schema.
 3. Guardian checks arguments (credential/pattern).
 4. If the call needs approval, stores an approval request and tells the
-   model `pending_approval` without running it.
+   model `pending_approval` without running it. When images are involved,
+   that is every call but a low-risk read (see "Tool risk" below).
 5. Otherwise runs within `TOOL_TIMEOUT_SECONDS`.
 6. Guardian checks result/error; result capped at `TOOL_MAX_RESULT_CHARS`.
 
@@ -330,7 +331,8 @@ id. `run.approval_requests` lists approvals the run asked for.
 ### Tools file (`TOOLS_CONFIG_PATH`)
 
 JSON with `connectors`, `permissions` (agent → `<connector>.<op>` or
-`<connector>.*`), `requires_approval` overrides. No secrets in the file;
+`<connector>.*`), `requires_approval` overrides (which cannot lift the
+approval of runs that involve images). No secrets in the file;
 connectors name an env var (`secret_env`). Backend refuses to start on
 invalid file, missing credential, or grant naming nothing that exists.
 
@@ -343,6 +345,21 @@ refused; host must resolve to public addresses unless
 `allow_private_network`; credentials only over HTTPS unless
 `allow_insecure_http`; no redirects. No vendor-specific connectors.
 
+### Tool risk
+
+Each tool has a `risk`, set by the code or the tools file only and shown by
+`GET /api/v1/tools`: `write`, `sensitive_read`, `low_risk_read` or
+`unclassified`. A `GET` operation declares `"read_risk": "low"` (public
+information) or `"sensitive"` (private data); without it, it is
+unclassified. Any other method is a write for this purpose, and declaring
+`read_risk` on one stops the backend at startup. `slack.read_messages` is
+sensitive, `sandbox.run_python` low risk.
+
+In a run given images, and in every other run of its conversation, calls of
+every tool but a `low_risk_read` wait for approval, whatever
+`requires_approval` says. Runs without images are unchanged. See
+[docs/multimodal.md](../docs/multimodal.md#approval-in-runs-that-involve-images).
+
 ### Approvals (`/api/v1/approvals`)
 
 Held calls become approval requests (SQLite `tool_approvals`). **The run
@@ -351,6 +368,11 @@ holds agent slots. `POST /approvals/{id}/approve` runs the stored call once
 (compare-and-set on status); `reject` closes it. Requests expire after
 `TOOL_APPROVAL_TTL_SECONDS`. `decided_by` records `key:<id>` (api_keys
 mode), `shared-key` (shared mode), or `slack:<user id>`.
+
+Each request says whether images are involved: `run_has_images` (the run was
+given some, `image_labels`), `conversation_has_image_history` (another run of
+its conversation was). Both are null on requests made before they were
+recorded. Slack messages say the same.
 
 ### Slack
 
@@ -503,7 +525,7 @@ start with a flag on and its requirement off.
 | `MULTIMODAL_ENABLED=true` | `media_consents`, `media_usage`, temp dir, `media_storage` readiness check. No route. | 7.0 |
 | `VOICE_ENABLED=true` | `/api/v1/audio/*` — `/notice`, `/consent`, `/transcriptions`, `/usage`. Transcript returned in response; not persisted, not logged, not cached. Guardian-checks text first (`422 transcript_rejected`). | 7.1 |
 | `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments, which keeps running (with the reconciliation of deleted conversations) when the flag is off. | 7.2a |
-| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. | 7.2b |
+| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. Tool calls other than low-risk reads wait for approval, also in the conversation's later runs (table `conversation_image_runs`); reviews say `image_content_checked: false`. | 7.2b |
 
 Limits: `MEDIA_MAX_ACTIVE`, `AUDIO_MAX_BYTES`, `AUDIO_MIN_SECONDS`,
 `AUDIO_MAX_SECONDS`, `AUDIO_FORMATS`, `STT_MODEL`,
@@ -536,6 +558,9 @@ shows error details.
 - **Approvals do not resume runs.** The run finishes, telling the user the
   action awaits approval; approving executes the stored call once. The
   originating run does not continue.
+- **Images are not screened.** Text inside an image reaches the model
+  unchecked. The approval rule above limits what follows; it does not detect
+  prompt injection.
 - **Runs cannot be deleted through the API.** No retention policy.
 - **Knowledge:** PDF only, text layer only, no OCR, no other formats.
   Changing to a different embedding model with different vector size

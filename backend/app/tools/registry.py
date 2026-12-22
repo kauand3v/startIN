@@ -7,6 +7,9 @@
   (``crm.find_contact``) or every tool of a connector (``crm.*``).
 - :class:`ApprovalPolicy` says which calls a human must approve: by default
   every ``write`` tool and no ``read`` tool, with per-tool overrides.
+- :func:`floor_requires_approval` says which calls a human must approve in a
+  run with images, or in a later run of its conversation, whatever the
+  policy says: every tool except the reads classified as low risk.
 
 Permissions are the same for every tenant (tenant-level permissions are not
 implemented). A tool can belong to one tenant (``Tool.tenant_id``, e.g. the
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 
-from .base import Tool, ToolAccess, model_name, tool_name
+from .base import ReadRisk, Tool, ToolAccess, ToolRisk, model_name, tool_name
 from .schema import check_schema
 
 
@@ -40,6 +43,11 @@ class ToolRegistry:
         tool_name(connector, operation)  # validates both parts
         if tool.access not in (ToolAccess.READ, ToolAccess.WRITE):
             raise ValueError(f"tool {tool.name!r} has an invalid access level")
+        if tool.read_risk is not None:
+            if tool.read_risk not in (ReadRisk.LOW, ReadRisk.SENSITIVE):
+                raise ValueError(f"tool {tool.name!r} has an invalid read_risk")
+            if tool.access is not ToolAccess.READ:
+                raise ValueError(f"tool {tool.name!r} is not a read: it cannot have a read_risk")
         if not tool.description.strip():
             raise ValueError(f"tool {tool.name!r} needs a description")
         try:
@@ -130,3 +138,16 @@ class ApprovalPolicy:
 
     def requires_approval(self, tool: Tool) -> bool:
         return self._overrides.get(tool.name, tool.access is ToolAccess.WRITE)
+
+
+def floor_requires_approval(tool: Tool) -> bool:
+    """Whether calls of ``tool`` always need a human approval in a run with
+    images, or in a run whose conversation had one.
+
+    Text in an image can carry instructions that no check here can see, so
+    what those runs may do on their own is limited to reads classified as low
+    risk. Writes, sensitive reads and tools nobody classified are held. The
+    :class:`~app.tools.executor.ToolExecutor` applies this in addition to the
+    :class:`ApprovalPolicy`: ``requires_approval: false`` does not lift it.
+    """
+    return tool.access is not ToolAccess.READ or tool.risk is not ToolRisk.LOW_RISK_READ

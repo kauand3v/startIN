@@ -2,11 +2,13 @@
 
 Mounted only when ``IMAGE_INPUT_ENABLED`` is on. Before a run is given
 images (``POST /api/v1/runs`` with ``attachments``), the caller reads the
-notice, which names every model the images may be sent to, and accepts that
-version; a run with images is refused with ``428 consent_required``
-otherwise. Consent is kept per key and tenant, like the audio notice's;
-``DELETE /api/v1/vision/consent`` withdraws it. A new model in any chain of
-the agents that see images, or a new text, makes a new version.
+notice, which names every model the images may be sent to and says who else
+receives what is derived from them (the Reviewer, whose models it names, and
+the conversation's later runs), and accepts that version; a run with images
+is refused with ``428 consent_required`` otherwise. Consent is kept per key
+and tenant, like the audio notice's; ``DELETE /api/v1/vision/consent``
+withdraws it. A new model in any chain of the agents that see images or of
+the Reviewer, or a new text, makes a new version.
 """
 
 from __future__ import annotations

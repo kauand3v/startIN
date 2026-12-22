@@ -12,6 +12,7 @@
           "description": "Search contacts by e-mail or company name.",
           "method": "GET",
           "path": "/contacts",
+          "read_risk": "sensitive",
           "input_schema": {
             "type": "object",
             "properties": {

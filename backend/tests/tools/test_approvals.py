@@ -202,3 +202,22 @@ def test_approve_needs_a_bound_runner():
     service = ApprovalService(InMemoryApprovalStore())
     with pytest.raises(RuntimeError, match="no runner"):
         asyncio.run(service.approve("x", decided_by="api"))
+
+
+def test_requests_stored_before_provenance_was_recorded_still_load(tmp_path):
+    db = SQLiteDatabase(tmp_path / "approvals.db")
+    service, executor, tool, _ = setup(SQLiteApprovalStore(db))
+    approval_id = request(executor)
+    db.execute(
+        "UPDATE tool_approvals SET data = json_remove(data, '$.run_has_images', "
+        "'$.conversation_has_image_history', '$.image_labels')"
+    )
+
+    approval = service.get(approval_id, tenant_id="acme")
+    # Not recorded, which is not the same as "no images".
+    assert approval.run_has_images is None
+    assert approval.conversation_has_image_history is None
+    assert approval.image_labels == []
+    done = asyncio.run(service.approve(approval_id, decided_by="api", tenant_id="acme"))
+    assert done.status is ApprovalStatus.EXECUTED and len(tool.calls) == 1
+    db.close()

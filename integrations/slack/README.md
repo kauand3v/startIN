@@ -8,9 +8,9 @@ What the app does:
 
 | Feature | Setting | What happens |
 | --- | --- | --- |
-| Slack tools | `SLACK_BOT_TOKEN`, `SLACK_ALLOWED_CHANNELS`, `TOOLS_ENABLED`, a grant in the tools file | Agents granted `slack.post_message` or `slack.read_messages` can post to / read the allowed channels. Posting needs a human approval by default. |
+| Slack tools | `SLACK_BOT_TOKEN`, `SLACK_ALLOWED_CHANNELS`, `TOOLS_ENABLED`, a grant in the tools file | Agents granted `slack.post_message` or `slack.read_messages` can post to / read the allowed channels. Posting needs a human approval by default. When images are involved in the run or its conversation, both always do. |
 | Mentions start runs | `SLACK_EVENTS_ENABLED=true` (+ token, signing secret, allowed channels) | `@KoreAI <objective>` in an allowed channel starts a run; the result is posted in the thread. |
-| Approval buttons | `SLACK_APPROVALS_CHANNEL`, `SLACK_APPROVER_IDS` (+ token, signing secret, `TOOLS_ENABLED`) | Every approval request is posted with Approve / Reject buttons; only the listed users can press them. |
+| Approval buttons | `SLACK_APPROVALS_CHANNEL`, `SLACK_APPROVER_IDS` (+ token, signing secret, `TOOLS_ENABLED`) | Every approval request is posted with Approve / Reject buttons; only the listed users can press them. The message says when the run was given images, or when only another run of its conversation was. |
 
 All of it needs the runs API (`RUNS_API_ENABLED=true`).
 

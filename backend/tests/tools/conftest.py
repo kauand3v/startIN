@@ -12,6 +12,7 @@ from app.tools import (
     ApprovalPolicy,
     ApprovalService,
     InMemoryApprovalStore,
+    ReadRisk,
     Tool,
     ToolAccess,
     ToolContext,
@@ -39,9 +40,11 @@ class EchoTool(Tool):
         behaviour: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         schema: dict[str, Any] | None = None,
         description: str = "Echo the text back.",
+        read_risk: ReadRisk | None = None,
     ):
         self.name = name
         self.access = access
+        self.read_risk = read_risk
         self.description = description
         self.input_schema = schema or SCHEMA
         self.behaviour = behaviour

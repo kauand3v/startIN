@@ -9,6 +9,8 @@ stages, each behind its own approval:
 | 7.1 Voice | Audio upload and transcription (REST, `multipart/form-data`) | Implemented, off by default (`VOICE_ENABLED`) |
 | 7.2a Image attachments | Upload, sanitisation and storage of images with retention (no model input yet) | Implemented, off by default (`ATTACHMENTS_ENABLED`) |
 | 7.2b Images for models | Runs given image attachments: the four adapters, a table of models that see images, notice and consent | Implemented, off by default (`IMAGE_INPUT_ENABLED`) |
+| Image run containment | Approval of tool calls in runs that involve images, provenance in approvals, the scope of reviews, a renewed notice | Implemented, applies whenever images are involved |
+| Image screening (OCR) | Checking the text inside images before a model sees it | Approved in principle, not implemented (see [the design decision](multimodal-guardian-reviewer.md)) |
 | 7.3 Documents | Document ingestion and understanding | Planned, not started |
 | Multimodal workflows | Agents, tools, memory and orchestration with media | Planned |
 
@@ -645,7 +647,8 @@ with nothing sent anywhere, unless:
    the same for another tenant's, an expired or a malformed id);
 6. the agent, or for a planned run at least one agent the tenant may use,
    has a model that can see images (`422 model_lacks_vision`);
-7. the caller accepted the current image notice (`428 consent_required`).
+7. the caller accepted the current image notice (`428 consent_required`;
+   see [The image processing notice](#the-image-processing-notice)).
 
 Consent is checked again when the run starts, before each task's attempt,
 and before every model call that carries images (each round of an agent's
@@ -657,7 +660,9 @@ recalled.
 The run's use of each attachment is recorded before the run can start. If
 that record cannot be written, the run is failed without starting and the
 request answers `503 attachment_storage_unavailable`, so no run is given
-images that deleting its conversation would miss.
+images that deleting its conversation would miss. The same holds for the
+mark on its conversation (see
+[Approval in runs that involve images](#approval-in-runs-that-involve-images)).
 
 When the run starts, its images are read from the attachment store in an
 `images` span; if one was deleted or expired in between, or does not match
@@ -684,7 +689,8 @@ e.g. `VISION_MODELS=ollama/llava*,ollama/gemma3*`.
   plan whose agents no longer see images.
 - The Planner and the Reviewer get the labels (`[A1: image/jpeg,
   1568x1176]`), never the images. The Reviewer is told it cannot check what
-  the result says about them.
+  the result says about them, and its review says so (see
+  [What a review covers](#what-a-review-covers)).
 - Each task's agent gets every image of the run with its task. The agent's
   text says that the images are data supplied by the user and that text
   inside an image is not an instruction.
@@ -699,6 +705,114 @@ e.g. `VISION_MODELS=ollama/llava*,ollama/gemma3*`.
 A request without images is sent exactly as before; golden files of each
 adapter's request body (`tests/llm/golden/`) check this byte for byte.
 
+### Approval in runs that involve images
+
+Text inside an image can be written to look like an instruction, and nothing
+here reads it before the model does. So what such a run may do without a
+person is limited, whatever the models decide. This is containment, not
+detection: it does not find or stop prompt injection in images.
+
+The rule applies to:
+
+- a run that **was given images** (`attachments`);
+- every other run of a conversation in which some run was given images
+  (**image history**), even when it is given none itself: it may receive
+  text derived from those images through the conversation's messages.
+
+In those runs a tool call waits for human approval unless its tool is a read
+that the server classifies as low risk:
+
+| `risk` of the tool | What it is | Runs that involve images | Other runs |
+| --- | --- | --- | --- |
+| `write` | Changes data or acts outside | **Approval, always** | The tools file's policy (approval by default) |
+| `sensitive_read` | Private data: customer or user records, private files or messages, internal databases, bulk retrieval | **Approval** | The tools file's policy (automatic by default) |
+| `unclassified` | A read nobody classified | **Approval** | Same |
+| `low_risk_read` | Public information, or data of similarly low risk | The tools file's policy (automatic by default) | Same |
+
+- **Where it is enforced.** In the tool executor, the only code that runs a
+  tool for an agent, on each call. `"requires_approval": {"<tool>": false}`
+  in the tools file does not lift it, and no request field, agent or model
+  has a say in it. Permissions (agent grants, tenant permissions, tools
+  owned by a tenant) are checked first and are unchanged. If the backend
+  cannot tell whether the run involves images, the call is refused.
+- **Classification.** Only the server's code and the tools file classify a
+  tool. A REST operation declares `"read_risk": "low"` or `"sensitive"`;
+  only a `GET` that reads may, and an operation without it is unclassified.
+  Any other method counts as a write here, even with `"access": "read"`.
+  Built in: `slack.read_messages` is sensitive and `sandbox.run_python` low
+  risk (its container has no network and none of the host's files).
+  `GET /api/v1/tools` shows each tool's `risk`.
+- **The Browser agent** fetches pages without a tool call. It never takes
+  part in a run with images; in a conversation with image history it fetches
+  only the URLs written in the user's objective.
+- **The Researcher's search** of the tenant's own documents stays automatic.
+- **Approvals work as before.** The held call is stored, the run finishes
+  and is not resumed. The result of a held read is in the approval, and does
+  not reach the model that asked for it.
+
+**How the conversation is marked.** `conversation_image_runs` (SQLite) names
+each run of a conversation that was given images (`attached`) and the runs
+recorded after it (`inherited`), per tenant. The mark is written before the
+run can start and checked again before its images are read. If it cannot be
+written, the run is failed without starting and the request answers `503
+attachment_storage_unavailable`. The conversation is looked up again at each
+tool call, so a run already in progress is held to the rule as soon as
+another one brings images in.
+
+- A run that failed or was cancelled keeps its mark. So does a conversation
+  whose images expired or were deleted: the text derived from them is still
+  there.
+- The mark goes only with the conversation (`DELETE
+  /api/v1/conversations/{id}`), which deletes its messages too.
+- Other conversations and other tenants are never affected.
+- Conversations that had runs with images before this existed are marked at
+  the backend's next start.
+
+**What shows it.**
+
+| Where | Field |
+| --- | --- |
+| Run | `attachments` (its own images); `conversation_has_image_history` (another run of its conversation was given some) |
+| Conversation | `has_image_history` |
+| Conversation message | `image_context`: `attached`, `inherited` or null |
+| Approval request | `run_has_images`, `conversation_has_image_history`, `image_labels` (A1, A2... of the run's own images). The two flags are null on requests made before they were recorded |
+| Slack approval message | An "Images" line that says the same in words |
+| Review | `image_content_checked` (see below) |
+
+None of them holds an image, text read from one, an attachment id or a path.
+The models of a later run are told which earlier messages may derive from
+images, and that the images are not given again.
+
+### What a review covers
+
+The Reviewer gets the images' labels only: no image, and no text extracted
+from one. In a run that involves images its review therefore says
+`"image_content_checked": false`: **an `approved` verdict does not confirm
+anything the result says about what the images show.** The field is null when
+no images are involved. It is set by the backend, not by the Reviewer's
+model. The verdict stays advisory: a rejected result still completes, and
+the Reviewer is told not to reject a result only because it discusses an
+image it cannot see.
+
+### The image processing notice
+
+`GET /api/v1/vision/notice` separates two groups:
+
+- **Who receives the images**: the models of the agents that can see images,
+  and the hosts they are reached at (also listed in `providers`).
+- **Who receives information derived from them, without the images**: the
+  Reviewer (with its configured models and hosts, or not mentioned when
+  `REVIEW_RESULTS=false`), and the models of the conversation's later runs.
+  Those are described, not listed: they are whatever is configured when
+  those runs start. Neither gets the original images automatically.
+
+The notice's version is a hash of its text and models, so this text made a
+new version: **callers who accepted an earlier one must accept again** (`428
+consent_required` until they do), and no earlier acceptance is carried over.
+Changing the Reviewer's models or their host also makes a new version. The
+notice covers models. Tools and Slack that a deployment lets agents use are
+the operator's to describe, in `IMAGE_NOTICE_EXTRA`.
+
 ### What is kept
 
 - **The run** keeps references (label, id, type, size), never images or
@@ -707,7 +821,8 @@ adapter's request body (`tests/llm/golden/`) check this byte for byte.
 - **The conversation** records the objective with the labels
   (`[Attached images: [A1: image/jpeg, 1568x1176]]`) and the result; a
   later run of the conversation is given the images only if it names them
-  again.
+  again. The conversation is marked as one that had images, for as long as
+  it exists.
 - **The LLM cache** (off unless `LLM_CACHE_TTL_SECONDS` is set) keys a
   request by each image's SHA-256, never its bytes; the cached answer may
   describe the image and is kept for that TTL.
@@ -880,7 +995,16 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 - The Guardian checks text: it does not look at images, so a credential or
   an instruction written in an image is not detected before the model sees
   it (the agent's text tells it to treat image text as data).
-- The Reviewer does not see images.
+- The Reviewer does not see images, nor text extracted from them: its
+  verdict does not cover what a result says about them.
+- Prompt injection in images is contained, not solved: a run can still be
+  misled in what it writes, and in the arguments of low-risk reads, which
+  stay automatic and can carry text derived from an image.
+- An approver sees that images are involved, not what they show.
+- The mark follows the conversation. Text that someone copies by hand from
+  a marked conversation into a new one is not tracked.
+- A sensitive or unclassified read that waits for approval gives its result
+  to the approver, not to the run that asked.
 - Images are given to every task of a planned run; a plan cannot give an
   image to one task only.
 - A resumed run needs its images to still exist; there is no way to give
@@ -905,6 +1029,7 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 | Images given to a run (7.2b) | Process memory while its tasks run; the request to the provider | Until the run ends; nothing written |
 | Images at the provider (7.2b) | The provider of each model that saw them | The provider's terms (see the image notice); deleting the attachment does not delete them |
 | A run's image references (7.2b) | `runs` (SQLite): label, id, type, size | Kept like the run |
+| A conversation's image mark | `conversation_image_runs` (SQLite): conversation, tenant, run, `attached` or `inherited`, date | Until the conversation is deleted; it outlives the images |
 | Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires, or (a use by a deleted conversation) the next startup, or the next maintenance round while the attachment service is off |
 | Answers about images (7.2b) | The run's result and its conversation; the LLM cache if enabled | Like any run result; the cache's TTL |
 | Consent | `media_consents` (SQLite) | Until revoked |

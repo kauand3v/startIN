@@ -19,6 +19,12 @@ request goes through :class:`SafeFetcher`:
   again;
 - only ``text/html`` and ``text/plain`` responses, read up to a byte limit.
 
+A page is fetched without a tool call, so the approval floor of runs that
+involve images (:func:`app.tools.registry.floor_requires_approval`) does not
+cover it. The instruction, and so the URLs, are written by a model that may
+have read text from an image, and a URL can carry data out. In those runs the
+agent therefore fetches only the URLs written in the user's objective.
+
 Known gap: the address is checked before the connection is made, so DNS
 rebinding between the check and the connect is not prevented. The domain
 allowlist is the main control.
@@ -38,6 +44,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.core.llm import ChatRequest, LLMError, Message, ModelRef
 from app.core.net import Resolver, UnsafeHostError, ensure_public_host, system_resolver
+from app.tools import current_image_provenance, involves_images
 
 from .base import Agent, AgentError, AgentResult, AgentTask, ChatClient
 
@@ -260,6 +267,13 @@ class BrowserAgent(Agent):
             "The instruction must contain the full URLs to read."
         )
 
+    def describe_for(self, tenant_id: str | None) -> str:
+        """The description the planner gets, with the limit that applies when
+        the run involves images."""
+        if not involves_images(current_image_provenance()):
+            return self.description
+        return f"{self.description} In this run, only URLs written in the objective are fetched."
+
     async def run(self, task: AgentTask) -> AgentResult:
         urls = find_urls(task.instruction)
         if not urls:
@@ -270,7 +284,14 @@ class BrowserAgent(Agent):
 
         pages: list[Page] = []
         errors: list[str] = []
+        limited = involves_images(current_image_provenance())
+        allowed = find_urls(task.objective) if limited else urls
         for url in urls:
+            if url not in allowed:
+                errors.append(
+                    f"{url}: not fetched, it is not in the objective (the conversation has images)"
+                )
+                continue
             try:
                 pages.append(await self._fetcher.fetch(url))
             except BrowserError as exc:

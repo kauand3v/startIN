@@ -494,6 +494,10 @@ class RoutedClient:
     async def forget(self, request: ChatRequest, model: ModelRef | str | None = None) -> None:
         await self.router.forget(request, model, route=self.route)
 
+    def chain(self, model: ModelRef | str | None = None) -> list[ModelRef]:
+        """The models of this route, in order."""
+        return self.router.chain(model, route=self.route)
+
     def vision_chain(self, model: ModelRef | str | None = None) -> list[ModelRef]:
         """The models of this route that can be given images (Phase 7.2b)."""
         return self.router.vision_chain(model, route=self.route)

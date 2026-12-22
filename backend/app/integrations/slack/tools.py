@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.tools import Tool, ToolAccess, ToolError
+from app.tools import ReadRisk, Tool, ToolAccess, ToolError
 
 from .client import SlackClient, SlackError, escape
 from .config import SlackSettings
@@ -84,6 +84,8 @@ class SlackPostMessageTool(_SlackTool):
 class SlackReadMessagesTool(_SlackTool):
     name = "slack.read_messages"
     access = ToolAccess.READ
+    # Private conversations of the workspace.
+    read_risk = ReadRisk.SENSITIVE
 
     def __init__(self, settings: SlackSettings, client: SlackClient):
         super().__init__(settings, client)

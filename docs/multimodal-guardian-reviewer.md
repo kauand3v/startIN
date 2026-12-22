@@ -2,16 +2,20 @@
 
 | | |
 | --- | --- |
-| Status | **Proposed.** Nothing in this document is implemented. Each change it proposes needs the owner's approval (section 7) and its own pull request with tests. |
-| Date | 2026-12-21 |
+| Status | **Approved** by the owner on 2026-12-22 (D1 to D10, D5 with a change: section 7). **Step 1 of section 6 is implemented** (containment and transparency). Steps 2 to 4 (OCR spike, screening, the Reviewer's text input) are not started: nothing here reads the text inside an image before a model does. |
+| Date | 2026-12-21, updated 2026-12-22 |
 | Baseline | `main` at `d905b18` (Phases 1 to 6, Phases 7.0 to 7.2b, PRs #20 and #21) |
 | Deciders | The project owner |
 
 Phase 7.2b lets task agents see images. The Guardian checks text only, and
 the Reviewer gets image labels, never images. This document reviews whether
 the Guardian and the Reviewer should inspect images, compares the viable
-approaches and recommends one. It changes no code, no Guardian rule, no
-consent requirement and no notice, and it sends no image to any model.
+approaches and recommends one.
+
+Sections 1 to 5 are the analysis the decision was based on, and describe
+`main` at the baseline above. Section 6 says what has been implemented since
+and what has not; the behaviour itself is documented in
+[multimodal.md](multimodal.md#approval-in-runs-that-involve-images).
 
 ## Recommendation in short
 
@@ -41,7 +45,7 @@ Order of work, each after approval: containment and transparency (no new
 dependency), then a measured OCR spike, then screening, then (optionally)
 the Reviewer's text input.
 
-## 1. Current behaviour (implemented on `main`)
+## 1. Behaviour at the baseline (before Step 1)
 
 ### Who sees what
 
@@ -96,7 +100,9 @@ misreads, a password, or personal data is not.
 
 ### Gaps found while reviewing
 
-These are facts about `main`, not changes made here.
+These are facts about the baseline. Step 1 closes gaps 2, 3, 5 and 6 and
+contains gaps 1 and 4: the injected text can still reach a model, but what
+the run may then do without a person is limited.
 
 1. **Injection reaches the model before any check.** Text in an image is
    read by the task model; the prompt tells it not to obey, which reduces
@@ -329,28 +335,51 @@ image, about 7,800, once per image if its result is cached. G1 and R1 add
 CPU time on the server and no image tokens. These are estimates from the
 providers' published rules, not measurements.
 
-## 6. Proposed changes (not implemented), in order
+## 6. Steps, in order
 
-Each step is a separate pull request, after approval, with the tests listed.
-None changes anything while `IMAGE_INPUT_ENABLED` is off.
+| Step | Scope | Status |
+| --- | --- | --- |
+| 1 | Containment and transparency (T1, T2, T3, R0 marking, notice) | **Implemented** |
+| 2 | OCR spike | Approved in principle (D2), not started |
+| 3 | Screening (G1) | Decided (D3, D4, D7), not started: depends on Step 2 |
+| 4 | The Reviewer's text input (R1) | May follow Step 3 (D9), not started |
+
+Each step is a separate pull request with the tests listed. None changes
+anything for runs that involve no images.
 
 **Step 1: containment and transparency** (T1, T2, T3, R0 marking, notice
-text).
+text). **Implemented**, as follows:
 
-- A run with images (and later runs of its conversation) requires approval
-  for every write tool call; approval requests and Slack messages carry
-  `run_has_images` and the labels.
-- The review records its scope (for example `review.image_content_checked:
-  false`), an optional field added to the run.
-- The image notice names the Reviewer's models and later runs of the
-  conversation as receivers of results that may describe the images (new
-  notice version).
+- **Approval floor.** In a run with images, and in every other run of its
+  conversation, the tool executor holds every write, every sensitive read
+  and every unclassified tool for approval, whatever `requires_approval`
+  says (D5, D6). Reads classified as low risk keep their policy.
+- **Classification.** Tools carry a server-side `risk`; REST operations
+  declare `read_risk` in the tools file. Without it a read is unclassified,
+  so it is held.
+- **Conversation mark.** `conversation_image_runs` records which runs were
+  given images, before such a run can start, and which followed them. T3
+  proposed marking when the run completes; marking before it starts also
+  covers runs that fail, and runs going on at the same time. The mark
+  outlives the images and goes only with the conversation.
+- **Provenance.** Approval requests and Slack messages carry
+  `run_has_images`, `conversation_has_image_history` and the labels.
+- **Reviewer scope.** `review.image_content_checked` is `false` when images
+  are involved. The Reviewer still gets labels only.
+- **Notice.** It names the Reviewer's models and describes the models of
+  later runs as receivers of information derived from the images, and not of
+  the images. The new version must be accepted again.
+- **Browser agent** (not in the original proposal). It fetches pages without
+  a tool call, so the floor does not reach it. In a conversation with image
+  history it fetches only URLs written in the user's objective.
+- **Researcher.** Its search of the tenant's own documents stays automatic
+  (the owner's decision, 2026-12-22).
 - Tests: approval floor for a write tool set to `false` in `requires_approval`; floor inherited by
   later runs of the conversation; runs without images unchanged (existing
   golden and engine tests); provenance in API and Slack payloads; notice
   version changes; OpenAPI unchanged with the flags off.
 
-**Step 2: OCR spike** (no product change). Compare candidate engines (for
+**Step 2: OCR spike** (not started; no product change). Compare candidate engines (for
 example Tesseract and RapidOCR, both Apache-2.0 according to their projects;
 to be checked again at adoption) on a synthetic corpus: screenshots with
 each credential format of `SECRET_PATTERNS`, in English and Portuguese, at
@@ -358,7 +387,7 @@ several sizes, fonts and contrasts, plus clean images. Measure recall per
 credential format, false positives, time and memory per image, and the
 growth of the backend image. No user data. The result decides D2.
 
-**Step 3: screening (G1)** behind a setting (for example
+**Step 3: screening (G1)** (not started), behind a setting (for example
 `IMAGE_SCREENING=ocr|off`, requiring `IMAGE_INPUT_ENABLED`).
 
 - Screened on upload in the existing worker thread for early feedback, and
@@ -373,7 +402,7 @@ growth of the backend image. No user data. The result decides D2.
   removed with the attachment by expiry, deletion and reconciliation;
   screening disabled leaves behaviour unchanged.
 
-**Step 4 (optional): R1.** The Reviewer gets the screened text as quoted
+**Step 4 (optional, not started): R1.** The Reviewer gets the screened text as quoted
 data when the run has images and screening is on; the review's scope says
 `text`. Tests: the Reviewer request carries no image; the text is the
 Guardian-checked text; text-only runs unchanged.
@@ -382,20 +411,22 @@ Guardian-checked text; text-only runs unchanged.
 visual claims to be reviewed, a vision model approved for the route, a
 notice that names it, and a cost limit per run.
 
-## 7. Decisions for the owner (unresolved)
+## 7. Decisions of the owner (2026-12-22)
 
-| # | Decision | Recommendation |
-| --- | --- | --- |
-| D1 | The Guardian never calls a model, for images as for text (rejects G3) | Approve |
-| D2 | A local OCR engine and its language data in the backend image (engine chosen after the Step 2 spike); which languages | Approve the spike; English and Portuguese first |
-| D3 | What screening does with findings: block on credentials and blocked patterns, or record only | Block |
-| D4 | Whether a person may override a screening finding and send the image anyway | No override |
-| D5 | Read tools in runs with images: unchanged, approval required, or denied | Unchanged for now (declared connector hosts only, Browser agent already excluded); revisit with usage data |
-| D6 | Approval floor and provenance for runs with images and later runs of their conversation (T1 to T3) | Approve |
-| D7 | Screening required whenever `IMAGE_INPUT_ENABLED` is on (fail closed), with an explicit opt-out for development | Approve |
-| D8 | Name the Reviewer's models and later runs of the conversation in the image notice (callers accept again) | Approve |
-| D9 | The Reviewer: R0 now, R1 after G1, R2 not now | Approve |
-| D10 | No image to any additional model (G2, R2) without a separate approval, notice version and cost limit | Approve |
+All approved, D5 with a change. "Where" says which step carries each out.
+
+| # | Decision | Outcome | Where |
+| --- | --- | --- | --- |
+| D1 | The Guardian never calls a model, for images as for text (rejects G3) | Approved: deterministic and rule-based | In force |
+| D2 | A local OCR engine and its language data in the backend image (engine chosen after the Step 2 spike); which languages | Approved in principle: benchmark Tesseract and RapidOCR in a separate pull request | Step 2, not started |
+| D3 | What screening does with findings: block on credentials and blocked patterns, or record only | Approved: block the image | Step 3, not started |
+| D4 | Whether a person may override a screening finding and send the image anyway | Approved: no manual override | Step 3, not started |
+| D5 | Read tools in runs with images: unchanged, approval required, or denied | **Changed.** The recommendation was to leave them unchanged. Decided: sensitive reads and unclassified tools need approval; reads explicitly classified as low risk may stay automatic | Step 1, implemented |
+| D6 | Approval floor and provenance for runs with images and later runs of their conversation (T1 to T3) | Approved: every write needs approval, and requests carry the provenance | Step 1, implemented |
+| D7 | Screening required whenever `IMAGE_INPUT_ENABLED` is on (fail closed), with an explicit opt-out for development | Approved: mandatory in production, fail closed | Step 3, not started |
+| D8 | Name the Reviewer's models and later runs of the conversation in the image notice (callers accept again) | Approved | Step 1, implemented |
+| D9 | The Reviewer: R0 now, R1 after G1, R2 not now | Approved: R0 with its limits recorded; R1 may follow screening; no R2 | R0: Step 1, implemented. R1: Step 4, not started |
+| D10 | No image to any additional model (G2, R2) without a separate approval, notice version and cost limit | Approved | In force |
 
 ## 8. Open questions (unresolved)
 

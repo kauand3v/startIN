@@ -164,6 +164,12 @@ class Run(BaseModel):
     #: Images the run was given (Phase 7.2b): references to its tenant's
     #: attachments, never their content. Empty for a text-only run.
     attachments: list[RunAttachment] = Field(default_factory=list)
+    conversation_has_image_history: bool = Field(
+        default=False,
+        description="Whether another run of its conversation was given images, before this one "
+        "or while it ran: it may have received text derived from them, and its tool calls are "
+        "held for approval like those of a run with images.",
+    )
     status: RunStatus = RunStatus.PLANNING
     plan: Plan | None = None
     tasks: list[TaskState] = Field(default_factory=list)

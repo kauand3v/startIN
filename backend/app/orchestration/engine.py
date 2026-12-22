@@ -92,6 +92,14 @@ agents that can see them (:meth:`Orchestrator.image_agents`) and fails before
 any model call if one cannot be read. The Planner, the Reviewer and the
 conversation get their labels, never the images.
 
+Image run containment: text in an image can steer the models that read it,
+so a run given images, and every run of a conversation that had one, is held
+to the approval floor of :mod:`app.tools.provenance`. The orchestrator marks
+the conversation before a run with images can start
+(:meth:`Orchestrator._mark_images`) and says, for the whole execution, how
+the run relates to images (:meth:`Orchestrator._image_provenance`); agents
+and requests have no say in it.
+
 :meth:`Orchestrator.run` executes a run and waits for it;
 :meth:`Orchestrator.submit` starts it in the background and returns the run
 at once, so callers such as the HTTP API can poll its state.
@@ -131,11 +139,12 @@ from app.observability.tracing import Trace, span, use_trace
 from app.observability.usage import UsageMeter, use_usage_scope
 from app.security.audit import AuditLog, AuditOutcome
 from app.security.tenants import TenantPermissions, allowed_agents
-from app.tools import ToolCallStatus, ToolExecutor
+from app.tools import ImageProvenance, ToolCallStatus, ToolExecutor, use_image_provenance
 
 from .config import OrchestrationSettings
 from .images import (
     AttachmentUnavailableError,
+    ImageHistoryError,
     ImageInputError,
     ImageLoader,
     RunAttachment,
@@ -168,6 +177,17 @@ class ConversationMemory(Protocol):
     def exists(self, tenant_id: str, conversation_id: str) -> bool: ...
 
     def history(self, tenant_id: str, conversation_id: str) -> list[HistoryMessage]: ...
+
+    def mark_images(self, tenant_id: str, conversation_id: str, *, run_id: str) -> bool:
+        """Record, for good, that a run of the conversation is given images.
+        ``False``: no such conversation. Raises when it cannot be recorded."""
+        ...
+
+    def has_image_history(
+        self, tenant_id: str, conversation_id: str, *, exclude_run: str | None = None
+    ) -> bool:
+        """Whether a run of the conversation other than ``exclude_run`` was given images."""
+        ...
 
     def record_turn(
         self,
@@ -268,6 +288,7 @@ class Orchestrator:
             created_by=actor,
             attachments=attachments or [],
         )
+        run.conversation_has_image_history = self._has_image_history(run)
         if self.guardian is not None:
             findings = self.guardian.check_objective(objective)
             if findings:
@@ -309,6 +330,13 @@ class Orchestrator:
                 if model not in models:
                     models.append(model)
         return models
+
+    def reviewer_models(self) -> list[str] | None:
+        """Every model that may review a run's result, in order (empty when
+        unknown); ``None`` when results are not reviewed. The image
+        processing notice names them: they receive what the result says about
+        the images, never the images."""
+        return self.reviewer.models() if self.reviewer is not None else None
 
     def check_images(
         self,
@@ -399,7 +427,9 @@ class Orchestrator:
 
         ``before_start`` is called with the stored run before it can start
         (e.g. to record which attachments it uses); if it raises, the run is
-        failed without starting and the error is raised.
+        failed without starting and the error is raised. The same happens,
+        with :class:`~.images.ImageHistoryError`, when it cannot be recorded
+        that a run with images joins its conversation.
         """
         self._check_accepting()
         self.check_images(attachments, agent=agent, tenant_id=tenant_id)
@@ -416,15 +446,51 @@ class Orchestrator:
         return run
 
     def _before_start(self, run: Run, before_start: Callable[[Run], None] | None) -> None:
-        if before_start is None:
-            return
         try:
-            before_start(run)
+            if before_start is not None:
+                before_start(run)
+            self._mark_images(run)
         except Exception as exc:
             run.fail(f"not started: {type(exc).__name__}")
             self._persist(run)
             logger.warning("run not started run_id=%s error=%s", run.id, type(exc).__name__)
             raise
+
+    def _mark_images(self, run: Run) -> None:
+        """Mark the conversation of a run with images. Done before the run can
+        start, and again before its images are read, so whatever started the
+        run, no model sees an image before its conversation is marked."""
+        if not run.attachments or run.conversation_id is None:
+            return
+        if self.memory is None or run.tenant_id is None:  # create_run refuses both
+            raise ImageHistoryError("the run's conversation cannot be marked")
+        try:
+            marked = self.memory.mark_images(run.tenant_id, run.conversation_id, run_id=run.id)
+        except Exception as exc:
+            logger.exception("conversation not marked as having images run_id=%s", run.id)
+            raise ImageHistoryError(
+                "it could not be recorded that the conversation has images"
+            ) from exc
+        if not marked:
+            raise ImageHistoryError("the run's conversation no longer exists")
+
+    def _has_image_history(self, run: Run) -> bool:
+        if self.memory is None or run.tenant_id is None or run.conversation_id is None:
+            return False
+        return self.memory.has_image_history(run.tenant_id, run.conversation_id, exclude_run=run.id)
+
+    def _image_provenance(self, run: Run) -> ImageProvenance:
+        """How ``run`` relates to images, now. The conversation is looked up
+        each time, so a run in progress is held to the approval floor as soon
+        as another run brings images in; once it is, it stays so, even if the
+        conversation is deleted meanwhile."""
+        if not run.conversation_has_image_history:
+            run.conversation_has_image_history = self._has_image_history(run)
+        return ImageProvenance(
+            run_has_images=bool(run.attachments),
+            conversation_has_image_history=run.conversation_has_image_history,
+            image_labels=tuple(item.label for item in run.attachments),
+        )
 
     def _check_accepting(self) -> None:
         if not self.accepting:
@@ -604,6 +670,7 @@ class Orchestrator:
                     tenant_id=run.tenant_id, run_id=run.id, task_id=None, cost=run.cost
                 ),
                 use_trace(trace),
+                use_image_provenance(lambda: self._image_provenance(run)),
                 span("run", mode=mode) as root,
             ):
                 limit = self.settings.run_timeout_seconds
@@ -718,7 +785,12 @@ class Orchestrator:
     def _history(self, run: Run) -> list[HistoryMessage]:
         if self.memory is None or run.tenant_id is None or run.conversation_id is None:
             return []
-        return self.memory.history(run.tenant_id, run.conversation_id)
+        history = self.memory.history(run.tenant_id, run.conversation_id)
+        # Read after the history: a run with images marks the conversation
+        # before it can add to it, so what was read is never missed here.
+        if self._has_image_history(run) or any(message.image_context for message in history):
+            run.conversation_has_image_history = True
+        return history
 
     def _record_turn(self, run: Run) -> None:
         if self.memory is None or run.tenant_id is None or run.conversation_id is None:
@@ -785,7 +857,11 @@ class Orchestrator:
                 logger.warning("run failed run_id=%s stage=images", run.id)
                 return None
             try:
+                self._mark_images(run)
                 return await self.images.load(run.tenant_id, run.attachments)
+            except ImageHistoryError as exc:
+                images_span.fail(str(exc))
+                run.fail(f"images not sent: {exc}")
             except AttachmentUnavailableError as exc:
                 images_span.fail(str(exc))
                 run.fail(f"images cannot be read: {exc}")
@@ -859,8 +935,17 @@ class Orchestrator:
             with span("review") as review_span:
                 try:
                     run.review = await self.reviewer.review(
-                        for_reviewer(objective, run.attachments), output, run.citations
+                        for_reviewer(
+                            objective,
+                            run.attachments,
+                            image_history=run.conversation_has_image_history,
+                        ),
+                        output,
+                        run.citations,
                     )
+                    if run.attachments or run.conversation_has_image_history:
+                        # It got labels at most: its verdict does not cover them.
+                        run.review.image_content_checked = False
                     run.review_usage = run.review.usage
                 except AgentError as exc:
                     run.review_usage = exc.usage

@@ -18,10 +18,11 @@ order (the error in brackets):
 
 Once the run is created, and before it can start, its use of each
 attachment is recorded (so deleting its conversation deletes them) and
-audited (``attachment.used``). If that record cannot be written, the run is
-failed without starting and the request answers ``503
-attachment_storage_unavailable``: a run is never given images whose use was
-not recorded.
+audited (``attachment.used``), and its conversation is marked as one that
+had images (so its later runs keep the restrictions of runs with images).
+If either cannot be written, the run is failed without starting and the
+request answers ``503 attachment_storage_unavailable``: a run is never given
+images whose use was not recorded.
 """
 
 from __future__ import annotations
@@ -135,6 +136,15 @@ def record_use(request: Request, run: Run, *, principal: Principal) -> None:
         target_type="run",
         target_id=run.id,
         details=details,
+    )
+
+
+def history_not_recorded() -> MediaUnavailableError:
+    """The answer when a run's conversation could not be marked."""
+    return MediaUnavailableError(
+        "it could not be recorded that the run's conversation has images, so the run was not "
+        "started: try again",
+        code="attachment_storage_unavailable",
     )
 
 
