@@ -5,10 +5,11 @@
 > reference while the corresponding roadmap phases are implemented in the
 > consolidated structure.
 
-**Naming note:** the product name is **startIN**. The repository, package names
+**Naming note:** the product name is **startIN**. Package names
 (`koreai-backend`, `koreai-frontend`), container images
 (`ghcr.io/kauand3v/koreai-*`) and the Slack app manifest keep the `koreai`
-identifiers. This document does not rename them.
+identifiers. This document does not rename them. The GitHub repository itself
+is now `kauand3v/startIN` (renamed from `kauand3v/KoreAI`).
 
 ## At a glance
 
@@ -18,7 +19,7 @@ identifiers. This document does not rename them.
 | **Used by the product?** | **No.** `backend/` and `frontend/` do not import anything from here. |
 | **Covered by CI?** | **No.** No tests run here; the consolidated suites live in `backend/tests/` and `frontend/`. |
 | **Runnable?** | Some pieces are (e.g. the FastAPI proxy prototype), but most are not. See **Status** below. |
-| **Why it is kept** | Reference while the corresponding roadmap phases are implemented in the consolidated structure. See `../README.md` → **Development Status** and **Roadmap**. |
+| **Why it is kept** | Reference while the corresponding roadmap phases are implemented in the consolidated structure. See `../README.md` → **Project structure** and **Roadmap**. |
 | **Maturity** | Archived reference. **Do not deploy or ship any of this.** |
 
 ## Table of contents
@@ -45,7 +46,7 @@ identifiers. This document does not rename them.
 ## Status of each prototype
 
 Where each prototype stands today, and where it is expected to go (per
-`../README.md` → **Development Status** and **Roadmap**):
+`../README.md` → **Project structure** and **Roadmap**):
 
 | Prototype | Runs? | Target in consolidated structure |
 |---|---|---|
@@ -96,7 +97,8 @@ you would need to reinstall its dependencies (e.g. `npm install` in
 - **No release process.** These files are frozen; they do not receive patches
   or dependency updates.
 - **Not referenced by the top-level README as a feature.** The root README
-  mentions them only in **Development Status**, as pre-consolidation code.
+  mentions them only as pre-consolidation code (**Project structure**, the
+  Phase 1 row of **Roadmap**, and the Go gateway prototype as Experimental).
 - **Not wired into Compose.** `infrastructure/` does not build or run any
   prototype image.
 
@@ -104,7 +106,7 @@ you would need to reinstall its dependencies (e.g. `npm install` in
 
 | Document | Contents |
 |---|---|
-| `../README.md` | Top-level startIN README — includes **Development Status**, which lists each prototype's state, and **Roadmap**, which lists the phases. |
+| `../README.md` | Top-level startIN README — includes **Project structure**, which lists `prototypes/`, and **Roadmap**, which lists the phases. |
 | `../docs/go-gateway-evaluation.md` | Evaluation of the Go gateway prototype and the decision not to adopt it for now. |
 | `../backend/README.md` | Backend reference: configuration, agents, knowledge, tools, security, Phase 6. |
 | `../frontend/README.md` | Control Center scope, configuration, scripts. |

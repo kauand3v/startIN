@@ -4,9 +4,11 @@
 > The Control Center is a companion app to the startIN backend.
 > Current scope: a status overview that reports backend health.
 
-**Naming note:** the product name is **startIN**. The repository, the npm package
+**Naming note:** the product name is **startIN**. The npm package
 (`koreai-frontend`), the container image (`ghcr.io/kauand3v/koreai-frontend`) and
 the Slack app manifest still use `KoreAI`. This document does not rename them.
+The GitHub repository itself is now `kauand3v/startIN` (renamed from
+`kauand3v/KoreAI`).
 
 ## At a glance
 
@@ -124,7 +126,7 @@ No test calls the real backend; `fetch` is mocked.
 ## Known limits
 
 - **Health only.** No run, document, approval or usage screens yet — those are
-  the planned Control Center features (see the backend README, "Roadmap").
+  the planned Control Center features (see the top-level README, "Roadmap").
 - **No streaming.** The overview polls every 15 s. There is no SSE or WebSocket.
 - **No auth.** The overview is unauthenticated and shows only non-sensitive
   fields (`status`, `service`, `version`, `environment`, `timestamp`).

@@ -2,24 +2,26 @@
 
 > FastAPI application and Python core for **startIN** (formerly KoreAI).
 > Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by tests.
-> Phase 7 (multimodal) foundation in progress on a branch.
+> Phase 7 (multimodal) stages 7.0 to 7.2b are merged, each off by default;
+> 7.3 (documents) has not started.
 
 **Naming note:** the product name is **startIN** (lowercase `start`, uppercase `IN`).
 The codebase keeps its original `koreai` identifiers — package `koreai-backend`,
 service name `koreai-backend`, SQLite file `koreai.db`, Qdrant collection
 `koreai_chunks`, API key prefix `kai_`, Prometheus prefix `koreai_`, Slack app
-manifest `KoreAI`, and the GitHub repository `kauand3v/KoreAI`. None of these
-are renamed by this document.
+manifest `KoreAI`. None of these are renamed by this document. The GitHub
+repository itself is now `kauand3v/startIN` (renamed from `kauand3v/KoreAI`;
+GitHub redirects the old URL).
 
 ## At a glance
 
 | | |
 |---|---|
 | **What it is** | A self-hostable orchestration and governance layer between an organisation's people, AI models, knowledge and business systems. Plans work, routes it to specialised agents, grounds answers in tenant documents, holds risky actions for human approval, records every step. |
-| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI. No release tag yet. See **Roadmap** in the top-level `README.md`. |
+| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI; Phase 7.0–7.2b merged and off by default. No release tag yet. See **Roadmap** in the top-level `README.md`. |
 | **Stack** | Python 3.11+ / FastAPI / Pydantic; SQLite (system of record), Qdrant (vectors), Redis (cache); Ollama, OpenAI, Anthropic, Gemini adapters; Slack; generic REST connectors; gVisor sandbox. |
 | **Interfaces** | REST API (`/docs`), Slack (mentions + approval buttons), Control Center (`frontend/`, backend health only). |
-| **Quality gates** | `pytest`, `ruff`, `mypy`, `eslint`, `tsc`, `vitest` on every PR; Compose stack smoke tests; SBOM + provenance on release images. |
+| **Quality gates** | `pytest`, `ruff`, `eslint`, `tsc`, `vitest` on every PR (`mypy` is not run in CI); Compose stack smoke tests; SBOM + provenance on release images. |
 
 ## Table of contents
 
@@ -82,7 +84,7 @@ a fake process, LLMs are scripted, and clocks are controllable.
 | `app/tools/` | Functional | Tool registry, permissions, approval policy, executor, approvals, REST connectors, tools file, sandbox tool. |
 | `app/integrations/slack/` | Partial | Slack client, tools, mentions, approval buttons, request signature verification. |
 | `app/security/` | Functional | API keys, RBAC (4 fixed roles), tenant permissions, audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
-| `app/multimodal/` | In progress (Phase 7.0) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
+| `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
 
 `tests/test_package_layout.py` keeps that layout in place.
 
@@ -491,7 +493,10 @@ overwriting an existing file.
 
 ## Multimodal foundation (Phase 7, off by default)
 
-Three flags, each requiring the previous:
+Four flags. `MULTIMODAL_ENABLED` needs `RUNS_API_ENABLED`; `VOICE_ENABLED`
+and `ATTACHMENTS_ENABLED` each need `MULTIMODAL_ENABLED` (not each other);
+`IMAGE_INPUT_ENABLED` needs `ATTACHMENTS_ENABLED`. The backend refuses to
+start with a flag on and its requirement off.
 
 | Flag | Feature | Phases |
 |---|---|---|

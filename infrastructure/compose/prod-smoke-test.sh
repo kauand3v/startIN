@@ -133,26 +133,13 @@ sys.exit("qdrant answered without an API key")
 echo "ok: qdrant requires its API key"
 
 # Waits, for at most $2 seconds, until Docker reports the Redis container's
-# health as $1. This polls Docker's own status, not /ready: the two differ for
-# up to one healthcheck interval. On timeout it prints Redis's health log, and
-# finish() then prints the containers' logs.
+# health as $1, with the script docs/deployment.md uses. It polls Docker's own
+# status, not /ready: the two differ for up to one healthcheck interval. On
+# timeout the script prints Redis's health log, and finish() then prints the
+# containers' logs.
 redis_id=$("${compose[@]}" ps -q redis)
 wait_redis_health() {
-  local want=$1 timeout=$2 got
-  local deadline=$((SECONDS + timeout))
-  while :; do
-    got=$(docker inspect -f '{{.State.Health.Status}}' "$redis_id" 2>&1) || true
-    if [ "$got" = "$want" ]; then
-      echo "ok: redis is $want"
-      return 0
-    fi
-    [ "$SECONDS" -lt "$deadline" ] || break
-    sleep 1
-  done
-  echo "redis health status and its last healthcheck probes, oldest first:" >&2
-  docker inspect -f '{{.State.Health.Status}} (failing streak {{.State.Health.FailingStreak}}){{range .State.Health.Log}}{{"\n"}}  {{.Start}} exit {{.ExitCode}}: {{.Output}}{{end}}' \
-    "$redis_id" >&2 || true
-  fail "redis is still $got after ${timeout}s, expected $want"
+  "$here/wait-for-health.sh" "$redis_id" "$1" "$2" || fail "redis did not become $1 within $2s"
 }
 
 # Redis is only a cache: while it fails its healthcheck (here: its password
@@ -173,18 +160,40 @@ wait_redis_health healthy 60
 wait_ready ready "$all_ok"
 echo "ok: backend (re)starts while redis is unhealthy"
 
-# SIGTERM: the backend finishes its shutdown (drain, then close) before the
-# stop grace period runs out, instead of being killed.
+# Restore, step by step as in docs/deployment.md ("Restoring"): the database
+# from the backup, without the key created after it.
+# 1. The backup passes the integrity check, and a damaged copy does not.
+check_backup() {
+  "${compose[@]}" run --rm --no-deps --user root \
+    -v "$1:/restore/koreai.db:ro" backend \
+    python -c 'import sqlite3, sys; db = sqlite3.connect("file:/restore/koreai.db?mode=ro&immutable=1", uri=True); result = db.execute("PRAGMA integrity_check").fetchone()[0]; print("integrity_check:", result); sys.exit(result != "ok")'
+}
+checked=$(check_backup "$work/restore.db") || fail "the backup failed its integrity check: $checked"
+[ "$checked" = "integrity_check: ok" ] || fail "unexpected integrity check output: $checked"
+cp "$work/restore.db" "$work/damaged.db"
+dd if=/dev/zero of="$work/damaged.db" bs=1 seek=4096 count=4096 conv=notrunc status=none
+if check_backup "$work/damaged.db" >/dev/null 2>&1; then
+  fail "a damaged backup passed the integrity check"
+fi
+echo "ok: the backup passes the integrity check, a damaged copy does not"
+# 2. Keep the current database (the backend is still running).
+"${compose[@]}" exec -T backend \
+  python -m app.core.backup "/data/backups/before-restore-$(date +%F-%H%M).db"
+
+# 3. Stop the backend. SIGTERM: it finishes its shutdown (drain, then close)
+# before the stop grace period runs out, instead of being killed.
 "${compose[@]}" stop backend
 grep -q "Application shutdown complete" <<<"$("${compose[@]}" logs backend)" \
   || fail "backend did not finish its shutdown"
 echo "ok: backend stopped gracefully"
 
-# Restore, as in docs/deployment.md: the database from the backup, without the
-# key created after it.
+# 3. (continued) Replace the database.
 "${compose[@]}" run --rm --no-deps --user root \
   -v "$work/restore.db:/restore/koreai.db:ro" backend \
   sh -c 'cp /restore/koreai.db /data/koreai.db && chown 10001:10001 /data/koreai.db && rm -f /data/koreai.db-wal /data/koreai.db-shm'
+# 4. Docker reports Redis healthy, so `up --wait` does not fail at once on it.
+wait_redis_health healthy 60
+# 5. Start the backend and wait for it. 6. Readiness and the restored keys.
 "${compose[@]}" up -d --wait --wait-timeout 120 backend
 wait_ready ready "$all_ok"
 expect 200 -H "Authorization: Bearer $admin" "$base/api/v1/runs"
