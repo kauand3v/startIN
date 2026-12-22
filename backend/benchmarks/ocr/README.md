@@ -24,7 +24,9 @@ python -m benchmarks.ocr.run --work /tmp/ocr --tesseract /usr/bin/tesseract
 
 A run takes about 15 minutes on 4 cores, most of it RapidOCR. The recognised
 texts are kept in `--work`, so a second run repeats only the scoring and the
-timings. Keep the machine idle while the timings run.
+timings. `--work` must be an empty directory, or one made with the same corpus and
+engines: the script refuses any other. Keep the machine idle while the timings
+run.
 
 The images and texts in `--work` contain credential-shaped strings. They are
 random and open nothing, but secret scanners will flag them: do not commit them.

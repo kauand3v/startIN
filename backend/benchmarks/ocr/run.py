@@ -10,11 +10,13 @@ they contain credential-shaped strings, so do not commit them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import random
 import resource
+import shutil
 import statistics
 import subprocess
 import sys
@@ -23,6 +25,7 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from functools import cache, partial
+from importlib.metadata import version
 from pathlib import Path
 
 from benchmarks.ocr import corpus
@@ -61,6 +64,24 @@ def recognise(engine: str, binary: str, path: Path, threads: int = 1) -> str:
     if engine == "rapidocr":
         return _rapidocr(threads)(path)
     return _tesseract(binary, engine.removeprefix("tesseract "), path)
+
+
+def _same_inputs(work: Path, binary: str) -> None:
+    """``work`` keeps the images and texts of earlier runs. Refuse it when they
+    were made with another corpus or engine, instead of scoring stale texts."""
+    asked = [[binary, "--version"], [binary, "--list-langs"]]  # the second names the data directory
+    answers = [subprocess.run(a, capture_output=True, check=True, text=True) for a in asked]  # noqa: S603
+    inputs = {
+        "corpus.py": hashlib.sha256(Path(corpus.__file__).read_bytes()).hexdigest(),
+        "tesseract": [shutil.which(binary), *(a.stdout.partition("\n")[0] for a in answers)],
+        "rapidocr": [version("rapidocr"), version("onnxruntime")],
+    }
+    store = work / "inputs.json"
+    work.mkdir(parents=True, exist_ok=True)
+    if not any(work.iterdir()):
+        store.write_text(json.dumps(inputs, indent=1))
+    elif not store.exists() or json.loads(store.read_text()) != inputs:
+        raise SystemExit(f"{work} was made with another corpus or engine: use a new --work")
 
 
 def _texts(engine: str, binary: str, work: Path, samples: list[corpus.Sample]) -> dict[str, str]:
@@ -194,6 +215,7 @@ def main() -> None:
         return
     if args.work is None:
         parser.error("--work is required")
+    _same_inputs(args.work, args.tesseract)
     directory = args.work / "corpus"
     built = (directory / "samples.json").exists()
     samples = corpus.load(directory) if built else corpus.build(directory)
