@@ -886,10 +886,11 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 - A resumed run needs its images to still exist; there is no way to give
   it new ones.
 - With `ATTACHMENTS_ENABLED` off, the attachments of a deleted conversation
-  stay until the next startup (not at once), and expired attachments stay
-  until the flag is on again (the purge does not run).
-- The reconciliation runs only when the backend opens its database
-  (`RUNS_API_ENABLED=true`).
+  and expired attachments go at the next maintenance round or startup (up
+  to an hour late, not at once; see
+  [Attachment maintenance with the flags off](#attachment-maintenance-with-the-flags-off)).
+- The reconciliation and the maintenance rounds run only when the backend
+  opens its database (`RUNS_API_ENABLED=true`).
 
 ## Data kept, and for how long
 
@@ -904,7 +905,7 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 | Images given to a run (7.2b) | Process memory while its tasks run; the request to the provider | Until the run ends; nothing written |
 | Images at the provider (7.2b) | The provider of each model that saw them | The provider's terms (see the image notice); deleting the attachment does not delete them |
 | A run's image references (7.2b) | `runs` (SQLite): label, id, type, size | Kept like the run |
-| Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires, or (a use by a deleted conversation) the next startup |
+| Uses of attachments (7.2b) | `attachment_uses` (SQLite): attachment, tenant, run, conversation | Until the attachment is deleted or expires, or (a use by a deleted conversation) the next startup, or the next maintenance round while the attachment service is off |
 | Answers about images (7.2b) | The run's result and its conversation; the LLM cache if enabled | Like any run result; the cache's TTL |
 | Consent | `media_consents` (SQLite) | Until revoked |
 | Usage | `media_usage` (SQLite): tenant, provider, model, seconds, bytes, cost | Kept, like the token ledger |

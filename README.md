@@ -450,7 +450,7 @@ Every multimodal stage is off unless its flag is set, and each flag needs the on
 |---|---|---|
 | Multimodal foundation (7.0): media validation, temporary media storage, consent records, media usage | **Functional** | `MULTIMODAL_ENABLED`. Adds no route by itself. Adds the optional `media_storage` readiness check. |
 | Audio upload and transcription (7.1) | **Partial** | `VOICE_ENABLED` and `STT_MODEL`. REST upload of a recorded file, transcript returned in the response and not stored. OpenAI speech-to-text is the only adapter. No streaming or real-time voice. |
-| Image attachments (7.2a): upload, sanitisation, storage, retention | **Functional** | `ATTACHMENTS_ENABLED`. Images are decoded, stripped of metadata, reduced and re-encoded. Kept `ATTACHMENTS_RETENTION_DAYS` (7) and purged hourly while the flag is on. Uploading sends an image to no model. |
+| Image attachments (7.2a): upload, sanitisation, storage, retention | **Functional** | `ATTACHMENTS_ENABLED`. Images are decoded, stripped of metadata, reduced and re-encoded. Kept `ATTACHMENTS_RETENTION_DAYS` (7) and purged at startup and hourly, whatever the flags (with the runs API on). Uploading sends an image to no model. |
 | Images as model input (7.2b) | **Partial** | `IMAGE_INPUT_ENABLED`. Runs name attachment ids; the caller must accept the image processing notice first. Only models that can see images receive them. The Guardian does not inspect images and the Reviewer sees labels only (see [Multimodal limitations](#multimodal)). |
 | Removal of attachments of deleted conversations at startup | **Functional** | Runs at every startup with the runs API on, whatever the multimodal flags. |
 | Documents as input (7.3) | **Planned** | Not started. |
@@ -875,8 +875,8 @@ flowchart LR
 
 Image attachments are the only data with an automatic retention period:
 
-- An attachment expires `ATTACHMENTS_RETENTION_DAYS` (7) after upload and disappears from every read at once. A purge deletes expired rows and files at startup and then every hour, **only while `ATTACHMENTS_ENABLED` is on**. With the flag off, expired attachments stay on disk until it is on again.
-- Deleting a conversation deletes the attachments its runs used: at once while `ATTACHMENTS_ENABLED` is on, otherwise at the next backend startup, which removes them whatever the multimodal flags (with the runs API on).
+- An attachment expires `ATTACHMENTS_RETENTION_DAYS` (7) after upload and disappears from every read at once. A purge deletes expired rows and files at startup and then every hour, **whatever the multimodal flags**: with `ATTACHMENTS_ENABLED` or `MULTIMODAL_ENABLED` off, a maintenance round does it without enabling any route ([details](docs/multimodal.md#attachment-maintenance-with-the-flags-off)). It needs the runs API on (`RUNS_API_ENABLED`), which opens the database.
+- Deleting a conversation deletes the attachments its runs used: at once while `ATTACHMENTS_ENABLED` is on, otherwise at the next hourly maintenance round or backend startup, whichever comes first (with the runs API on).
 - Transcripts are returned to the caller and not stored, unless a client sends one as a run objective. Uploaded audio and images are not kept after their request, only the sanitised attachment copy.
 
 Everything else has no automatic retention policy. Conversations, documents and attachments can be deleted through the API. Runs, audit events and usage records cannot be deleted through the API. A run's result, which may describe an image, is kept like any run's result.
@@ -1606,7 +1606,7 @@ These apply only when the multimodal flags are on. The full list is in [docs/mul
 - **Reviewer and images.** The Reviewer gets image labels, not images, so it cannot check what a result says about them.
 - **Images go to every task.** A planned run gives its images to every task, and to every model call of each task (each tool-loop round, each fallback model). Provider cost grows accordingly, with no estimate before the call.
 - **Resumed runs** need their images to still exist, and cannot be given new ones.
-- **Retention with the flags off.** With `ATTACHMENTS_ENABLED` off, expired attachments stay on disk until the flag is on again (the purge does not run), and the attachments of a deleted conversation are removed only at the next startup. That startup removal needs `RUNS_API_ENABLED`.
+- **Retention with the flags off.** With `ATTACHMENTS_ENABLED` off, expired attachments and the attachments of a deleted conversation are removed by a maintenance round at startup and then hourly, so up to an hour late, not at once. The rounds need `RUNS_API_ENABLED`; a backend that is stopped removes nothing until it starts.
 - **Providers.** What a provider receives is governed by its own terms, which the processing notice states. Deleting an attachment locally does not delete it there. Speech-to-text has an OpenAI adapter only.
 - **Voice.** Recorded uploads only: no streaming, no real-time voice.
 - **Development stack.** The development Compose file does not pass the multimodal settings to the backend (see [Configure](#3-configure)).

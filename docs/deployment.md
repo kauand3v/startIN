@@ -385,7 +385,7 @@ brings back nor removes a file:
   called. The row goes when it expires, as usual.
 - An image uploaded after the backup has a file but no row. The attachment
   purge removes such files an hour after they were written; it runs at startup
-  and hourly, only while `ATTACHMENTS_ENABLED` is on
+  and hourly, whatever the multimodal flags, while the runs API is on
   ([retention](multimodal.md#retention-and-deletion)).
 
 ## Rotating a secret
