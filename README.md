@@ -1635,6 +1635,7 @@ These apply only when the multimodal flags are on. The full list is in [docs/mul
 | [`frontend/README.md`](frontend/README.md) | Control Center scope, configuration and scripts |
 | [`infrastructure/README.md`](infrastructure/README.md) | Development and production Compose stacks |
 | [`docs/deployment.md`](docs/deployment.md) | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets, monitor, scale, troubleshoot |
+| [`docs/ocr-benchmark.md`](docs/ocr-benchmark.md) | Tesseract and RapidOCR compared for screening images (screening itself is not implemented) |
 | [`docs/go-gateway-evaluation.md`](docs/go-gateway-evaluation.md) | Evaluation of the Go gateway prototype and the decision not to adopt it for now |
 | [`integrations/slack/README.md`](integrations/slack/README.md) | Slack app setup and security notes |
 | [`prototypes/README.md`](prototypes/README.md) | Earlier prototypes kept for reference |
