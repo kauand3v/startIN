@@ -53,6 +53,15 @@ Images for models (Phase 7.2b, with ``IMAGE_INPUT_ENABLED``):
   at most ``20``).
 - ``IMAGE_NOTICE_EXTRA``: text appended to the image processing notice
   (e.g. the provider's terms for your account); changes its version.
+- ``IMAGE_SCREENING``: ``ocr`` (default) reads the text of each image on this
+  server and refuses it to models when the Guardian's rules match (see
+  :mod:`.screening`; needs the ``ocr`` extra). ``off``: images are not
+  screened; refused when ``ENVIRONMENT=production``.
+- ``IMAGE_SCREENING_TIMEOUT_SECONDS``: time allowed to read one image
+  (default ``60``). An image that takes longer is not used.
+- ``IMAGE_SCREENING_MEMORY_MB``: most memory the OCR process may allocate
+  (default ``2048``, enough for the default ``IMAGE_MAX_SIDE``; ``4096`` for
+  3,000 pixels). An image that needs more is not used.
 
 The speech-to-text adapter of Phase 7.1 is OpenAI's (``openai/<model>``, with
 ``OPENAI_API_KEY``); a model of another provider is refused at startup.
@@ -63,6 +72,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import PurePosixPath
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -109,6 +119,9 @@ class MultimodalSettings(BaseModel):
     # Images for models (Phase 7.2b, with IMAGE_INPUT_ENABLED).
     image_input_max_per_run: int = Field(default=5, ge=1, le=20)
     image_notice_extra: str | None = Field(default=None, max_length=4000)
+    image_screening: Literal["ocr", "off"] = "ocr"
+    image_screening_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    image_screening_memory_mb: int = Field(default=2048, ge=256, le=65536)
 
     @field_validator("audio_formats", "image_formats", mode="before")
     @classmethod
@@ -210,6 +223,9 @@ class MultimodalSettings(BaseModel):
             "attachments_max_per_tenant": "ATTACHMENTS_MAX_PER_TENANT",
             "image_input_max_per_run": "IMAGE_INPUT_MAX_PER_RUN",
             "image_notice_extra": "IMAGE_NOTICE_EXTRA",
+            "image_screening": "IMAGE_SCREENING",
+            "image_screening_timeout_seconds": "IMAGE_SCREENING_TIMEOUT_SECONDS",
+            "image_screening_memory_mb": "IMAGE_SCREENING_MEMORY_MB",
         }
         values: dict[str, object] = {
             field: value for field, key in keys.items() if (value := env.get(key, "").strip())

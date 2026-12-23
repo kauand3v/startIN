@@ -24,6 +24,10 @@ and every later run of its conversation, waits for a human before any tool
 call that is not a low-risk read (:mod:`app.tools.provenance`). The
 conversation is marked before the run starts; a run whose mark cannot be
 written does not start (:class:`ImageHistoryError`).
+
+With image screening (:mod:`app.multimodal.screening`), the loader returns
+the images only once the text in each was checked on this server; otherwise
+the run fails before any model is called (:class:`ImageScreeningError`).
 """
 
 from __future__ import annotations
@@ -56,7 +60,8 @@ class ImageLoader(Protocol):
 
     async def load(self, tenant_id: str, attachments: Sequence[RunAttachment]) -> list[ImageInput]:
         """Raises :class:`AttachmentUnavailableError` when one cannot be read
-        (deleted or expired since the run was submitted)."""
+        (deleted or expired since the run was submitted) and
+        :class:`ImageScreeningError` when one may not be given to models."""
         ...
 
     def may_send(self, tenant_id: str, principal_id: str | None) -> bool:
@@ -69,6 +74,11 @@ class ImageLoader(Protocol):
 
 class AttachmentUnavailableError(LookupError):
     """An attachment of a run can no longer be read."""
+
+
+class ImageScreeningError(RuntimeError):
+    """The image screening blocked an image of a run, or could not be done,
+    so none of its images may be given to models."""
 
 
 class ImageHistoryError(RuntimeError):

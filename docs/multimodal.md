@@ -10,7 +10,7 @@ stages, each behind its own approval:
 | 7.2a Image attachments | Upload, sanitisation and storage of images with retention (no model input yet) | Implemented, off by default (`ATTACHMENTS_ENABLED`) |
 | 7.2b Images for models | Runs given image attachments: the four adapters, a table of models that see images, notice and consent | Implemented, off by default (`IMAGE_INPUT_ENABLED`) |
 | Image run containment | Approval of tool calls in runs that involve images, provenance in approvals, the scope of reviews, a renewed notice | Implemented, applies whenever images are involved |
-| Image screening (OCR) | Checking the text inside images before a model sees it | Approved in principle, not implemented (see [the design decision](multimodal-guardian-reviewer.md) and the [comparison of OCR engines](ocr-benchmark.md)) |
+| Image screening (OCR) | Checking the text inside images, on the server, before a model sees it | Implemented, on by default with `IMAGE_INPUT_ENABLED` and mandatory in production (`IMAGE_SCREENING`, see [Image screening](#image-screening)) |
 | 7.3 Documents | Document ingestion and understanding | Planned, not started |
 | Multimodal workflows | Agents, tools, memory and orchestration with media | Planned |
 
@@ -106,6 +106,9 @@ Media settings are read only when `MULTIMODAL_ENABLED=true`, which needs
 | `IMAGE_INPUT_ENABLED` (7.2b) | Let runs be given attachments, and mount `/api/v1/vision`; needs `ATTACHMENTS_ENABLED` | `false` |
 | `IMAGE_INPUT_MAX_PER_RUN` (7.2b) | Images one run may be given (at most `20`) | `5` |
 | `IMAGE_NOTICE_EXTRA` (7.2b) | Text added to the image processing notice; changing it changes the notice version | none |
+| `IMAGE_SCREENING` | `ocr`: check the text in images before a model gets them (needs the `ocr` extra). `off`: do not; refused when `ENVIRONMENT=production` | `ocr` |
+| `IMAGE_SCREENING_TIMEOUT_SECONDS` | Time to read one image; one that takes longer is not used | `60` |
+| `IMAGE_SCREENING_MEMORY_MB` | Most memory the OCR process may allocate; raise it with `IMAGE_MAX_SIDE` (see [Cost of the screening](#cost-of-the-screening)) | `2048` |
 | `VISION_MODELS` (7.2b) | More models that can see images, comma-separated `<provider>/<pattern>` with shell wildcards (e.g. `ollama/llava*`), added to the built-in table | none |
 | `AUDIO_NOTICE_EXTRA` (7.1) | Text added to the audio processing notice (e.g. the provider's retention terms in your contract); changing it changes the notice version | none |
 
@@ -191,6 +194,8 @@ succeed later carry `Retry-After`.
 | `attachment_storage_unavailable` | 503 | Attachments cannot be written or read |
 | `too_many_attachments` | 422 | A run was given more distinct images than `IMAGE_INPUT_MAX_PER_RUN` |
 | `model_lacks_vision` | 422 | No model of the agent (or of any agent the run may use) can see images |
+| `image_rejected` | 422 | A run was given an image that the screening blocked; the message names the rules, never the text |
+| `image_screening_unavailable` | 503 | An image could not be screened, so the run was not created (`Retry-After`) |
 | `media_too_large` | 413 | Larger than the size limit (checked from `Content-Length` before reading, and while reading) |
 | `unsupported_media_type` | 415 | Format not recognised or not accepted, or the declared type or extension disagrees with the content |
 | `duration_unreadable` / `duration_too_short` / `duration_too_long` | 422 | Duration unknown or outside the limits (unknown durations are refused, not guessed) |
@@ -274,7 +279,8 @@ Recording never raises.
   `attachment.expired` (7.2a; the purge, whatever the flags, `failure` when
   something was left for the next purge), `attachment.used` (7.2b;
   `attachment.deleted` also when a conversation is deleted),
-  `attachment.reconciled` (the reconciliation of deleted conversations).
+  `attachment.reconciled` (the reconciliation of deleted conversations),
+  `attachment.screened` (see [What is recorded](#what-is-recorded)).
   Events never contain media, file names or transcribed text.
 - **Isolation.** Consent and usage are per tenant; workspaces are per
   request and private.
@@ -504,6 +510,11 @@ curl -X POST https://koreai.example/api/v1/attachments \
 }
 ```
 
+With [image screening](#image-screening) the answer also has `"screening":
+{"outcome": "no_findings", "rules": []}`. The outcome is `blocked` when runs may
+not use the image, with the rules that matched, and `pending` when it is
+screened (again) once a run asks for it.
+
 An attachment of another tenant, an expired one and a malformed id all
 answer `404 attachment_not_found`, the same as one that never existed.
 Uploading is refused for a tenant whose `modalities` do not include
@@ -530,7 +541,10 @@ Uploading is refused for a tenant whose `modalities` do not include
 7. The pixels are encoded again: JPEG (quality 90) for JPEG and opaque
    WebP sources, PNG otherwise. The upload itself is never written
    anywhere.
-8. The new image is written to `ATTACHMENTS_DIR/<tenant>/<id>` (`0600`,
+8. With image screening on, the text in the new image is read and checked
+   (see [Image screening](#image-screening)). The upload succeeds whatever the
+   result, which the answer gives.
+9. The new image is written to `ATTACHMENTS_DIR/<tenant>/<id>` (`0600`,
    in a `0700` tenant directory, under a temporary name then renamed; no
    link is followed), then its row is added.
 
@@ -575,7 +589,10 @@ the id, never the client's file name.
 ### Dependencies
 
 Phase 7.2a adds `pillow` (MIT-CMU), at least 13.0.0, the release that fixes
-the 2026 security advisories.
+the 2026 security advisories. Image screening adds the `ocr` extra, in the
+Docker image: RapidOCR (Apache-2.0), ONNX Runtime (MIT) and OpenCV (Apache-2.0,
+with FFmpeg libraries under the LGPL), at exact versions, because another
+version reads differently.
 
 ## Images for models (Phase 7.2b)
 
@@ -648,7 +665,9 @@ with nothing sent anywhere, unless:
 6. the agent, or for a planned run at least one agent the tenant may use,
    has a model that can see images (`422 model_lacks_vision`);
 7. the caller accepted the current image notice (`428 consent_required`;
-   see [The image processing notice](#the-image-processing-notice)).
+   see [The image processing notice](#the-image-processing-notice));
+8. the screening found nothing in any of its images (`422 image_rejected`;
+   see [Image screening](#image-screening)).
 
 Consent is checked again when the run starts, before each task's attempt,
 and before every model call that carries images (each round of an agent's
@@ -666,7 +685,8 @@ mark on its conversation (see
 
 When the run starts, its images are read from the attachment store in an
 `images` span; if one was deleted or expired in between, or does not match
-its stored SHA-256, the run fails before any model is called.
+its stored SHA-256, the run fails before any model is called. The screening is
+required again there.
 
 ### Which models see images
 
@@ -705,10 +725,100 @@ e.g. `VISION_MODELS=ollama/llava*,ollama/gemma3*`.
 A request without images is sent exactly as before; golden files of each
 adapter's request body (`tests/llm/golden/`) check this byte for byte.
 
+### Image screening
+
+With `IMAGE_SCREENING=ocr` (the default), the server reads the text in each
+image and gives it to the Guardian's rules for outputs: the credential formats
+and the operator's `GUARDIAN_BLOCKED_PATTERNS`. One finding blocks the image, so
+no model gets it. Nobody can override that: redact the image and upload it
+again. The image itself stays stored, and its tenant can see and delete it.
+
+**How the text is read.** [RapidOCR](https://github.com/RapidAI/RapidOCR) runs
+in a process of its own inside the backend container, with models that come in
+its package. The image goes to no provider. Each image is read twice, at its
+size and enlarged by 1.25, because a line lost in one reading is often found in
+the other. Both texts are checked as read, then with the usual OCR mistakes
+inside credentials undone (`ghp _Ab12` for `ghp_Ab12`). An image with
+transparent parts is read on white, on black and without its transparency,
+because the background a model sees is not known. The figures are in
+[ocr-benchmark.md](ocr-benchmark.md#the-screening-as-built).
+
+**The process** gets pixels already decoded, no environment variable (so no
+key) and no file. Once it is ready, and before it gets an image, it can open
+nothing more: no file and no connection. It cannot start a program, and its
+memory and time are limited. That contains accidents and limits what a bug in a
+native library can reach. It is not a sandbox like gVisor: it runs as the
+backend's user. ONNX Runtime sends usage events to Microsoft by default ([its
+privacy statement](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md)):
+the process turns that off before loading it.
+
+#### When it happens
+
+| When | Not screened yet, or rules changed since | A finding | It cannot be done |
+| --- | --- | --- | --- |
+| Startup | | | The backend does not start: the engine is missing or does not read a test image |
+| Upload | Screened | `201`, with `"outcome": "blocked"` | `201`, with `"outcome": "pending"` |
+| `POST /runs`, `POST /runs/{id}/resume` | Screened (it takes a media slot, so `429` when none is free) | `422 image_rejected` | `503 image_screening_unavailable` with `Retry-After` |
+| The run loads its images | Screened | The run fails before any model is called | The run fails before any model is called |
+
+"Cannot be done" covers a timeout, a crash, the memory limit and any error of
+the engine or of the check. The process is then replaced for the next image. If
+the result cannot be written to the database the run is refused too (`503
+attachment_storage_unavailable`).
+
+A result holds for the engine, its models and the rules it was made with.
+Upgrading the engine or changing `GUARDIAN_BLOCKED_PATTERNS` makes the images
+already uploaded `pending`.
+
+#### What is recorded
+
+- On the attachment's row (`screening`): the outcome, the rules that matched,
+  how many findings, the engine's versions, a digest of the engine and rules
+  used, and the date. It goes with the attachment.
+- In the audit log, `attachment.screened`: each screening, and each run refused
+  because of a kept result. `success` (no finding), `denied` (blocked) or
+  `failure` (not possible), with the stage (`upload`, `admission`, `run`), the
+  outcome, the rules and the count.
+- The text read in an image: **nowhere**. It stays in memory while it is
+  checked, and is not in answers, logs, traces, the audit log or the database.
+
+#### Turning it off
+
+`IMAGE_SCREENING=off` is for development, on a machine without the `ocr` extra.
+The backend logs a warning, and refuses to start with it in production. It also
+refuses to start in production with image input on and
+`GUARDIAN_DETECT_SECRETS=false`, which would leave images unchecked for
+credentials.
+
+#### Cost of the screening
+
+- **Time.** On 4 cores: 1.5 s for a 1,280 x 800 screenshot with some lines of
+  text. An image full of 12 px text, the worst case, takes 10 s at that size and
+  23 s at 1,568 x 1,568. An upload waits for it. One image is read at a time;
+  the others wait. Images with transparent parts take up to three times as long.
+- **Memory.** About 200 MB while idle and 1 GB at the peak. The limit counts
+  what the process allocates, which is a little more: 1.2 GB at the peak.
+- **Larger images.** A 3,000 x 3,000 image full of small text takes 90 s and
+  allocates 3.4 GB. When you raise `IMAGE_MAX_SIDE`, raise
+  `IMAGE_SCREENING_MEMORY_MB` and `IMAGE_SCREENING_TIMEOUT_SECONDS` too, or
+  large images cannot be used.
+- **Disk.** About 350 MB more in the backend image.
+
+#### What it does not do
+
+- It finds text that OCR can read and rules can match. Handwriting, very small
+  or faint text, text hidden on purpose and QR codes can pass. `no_findings`
+  does not mean that an image is safe.
+- It does not detect prompt injection, nor personal data, nor what an image
+  shows without text. Runs with images keep the restrictions below.
+- A false alarm blocks the image for good. The OpenAI rule, for one, matches
+  long hyphenated names that start with `sk-`
+  (`sk-learn-pipeline-for-the-monthly-report`).
+
 ### Approval in runs that involve images
 
-Text inside an image can be written to look like an instruction, and nothing
-here reads it before the model does. So what such a run may do without a
+Text inside an image can be written to look like an instruction, and the
+screening does not detect that. So what such a run may do without a
 person is limited, whatever the models decide. This is containment, not
 detection: it does not find or stop prompt injection in images.
 
@@ -785,8 +895,8 @@ images, and that the images are not given again.
 
 ### What a review covers
 
-The Reviewer gets the images' labels only: no image, and no text extracted
-from one. In a run that involves images its review therefore says
+The Reviewer gets the images' labels only: no image, and no text the
+screening read in one. In a run that involves images its review therefore says
 `"image_content_checked": false`: **an `approved` verdict does not confirm
 anything the result says about what the images show.** The field is null when
 no images are involved. It is set by the backend, not by the Reviewer's
@@ -809,7 +919,9 @@ image it cannot see.
 The notice's version is a hash of its text and models, so this text made a
 new version: **callers who accepted an earlier one must accept again** (`428
 consent_required` until they do), and no earlier acceptance is carried over.
-Changing the Reviewer's models or their host also makes a new version. The
+Changing the Reviewer's models or their host also makes a new version. With
+image screening, the notice also says that the text in each image is read and
+checked on this server first, which made another new version. The
 notice covers models. Tools and Slack that a deployment lets agents use are
 the operator's to describe, in `IMAGE_NOTICE_EXTRA`.
 
@@ -992,10 +1104,10 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 
 ### Known limitations
 
-- The Guardian checks text: it does not look at images, so a credential or
-  an instruction written in an image is not detected before the model sees
-  it (the agent's text tells it to treat image text as data).
-- The Reviewer does not see images, nor text extracted from them: its
+- The screening finds credentials and blocked patterns that OCR can read, not
+  instructions written in an image (the agent's text tells it to treat image
+  text as data). See [What it does not do](#what-it-does-not-do).
+- The Reviewer does not see images, nor text read in them: its
   verdict does not cover what a result says about them.
 - Prompt injection in images is contained, not solved: a run can still be
   misled in what it writes, and in the arguments of low-risk reads, which
@@ -1026,6 +1138,8 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 | Uploaded image, as sent | Process memory while it is received and decoded | Until its request ends: never written anywhere |
 | Image attachment (sanitised copy) | `ATTACHMENTS_DIR/<tenant>/<id>` (`/data` volume in production) | `ATTACHMENTS_RETENTION_DAYS` (7), or until deleted; purged hourly |
 | Attachment metadata (display name, sizes, SHA-256, uploader, dates) | `attachments` (SQLite) | Same as the image |
+| Text read in an image by the screening | Memory of the OCR process and of the backend | While the image is checked; nothing written |
+| The result of the screening | `attachments` (SQLite): outcome, rules, count, engine, digest of the rules, date | Same as the image |
 | Images given to a run (7.2b) | Process memory while its tasks run; the request to the provider | Until the run ends; nothing written |
 | Images at the provider (7.2b) | The provider of each model that saw them | The provider's terms (see the image notice); deleting the attachment does not delete them |
 | A run's image references (7.2b) | `runs` (SQLite): label, id, type, size | Kept like the run |

@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | **Approved** by the owner on 2026-12-22 (D1 to D10, D5 with a change: section 7). **Step 1 of section 6 is implemented** (containment and transparency). **Step 2 (OCR spike) is done**: the owner chose RapidOCR ([results](ocr-benchmark.md)). Steps 3 and 4 (screening, the Reviewer's text input) are not started: nothing here reads the text inside an image before a model does. |
-| Date | 2026-12-21, updated 2026-12-22 |
+| Status | **Approved** by the owner on 2026-12-22 (D1 to D10, D5 with a change: section 7). **Step 1 of section 6 is implemented** (containment and transparency). **Step 2 (OCR spike) is done**: the owner chose RapidOCR ([results](ocr-benchmark.md)). **Step 3 (screening) is implemented.** Step 4 (the Reviewer's text input) is not started. |
+| Date | 2026-12-21, updated 2026-12-23 |
 | Baseline | `main` at `d905b18` (Phases 1 to 6, Phases 7.0 to 7.2b, PRs #20 and #21) |
 | Deciders | The project owner |
 
@@ -341,7 +341,7 @@ providers' published rules, not measurements.
 | --- | --- | --- |
 | 1 | Containment and transparency (T1, T2, T3, R0 marking, notice) | **Implemented** |
 | 2 | OCR spike | Measured: [Tesseract and RapidOCR compared](ocr-benchmark.md), RapidOCR chosen by the owner |
-| 3 | Screening (G1) | Decided (D3, D4, D7), not started |
+| 3 | Screening (G1) | **Implemented** ([how it behaves](multimodal.md#image-screening)) |
 | 4 | The Reviewer's text input (R1) | May follow Step 3 (D9), not started |
 
 Each step is a separate pull request with the tests listed. None changes
@@ -388,8 +388,8 @@ several sizes, fonts and contrasts, plus clean images. Measure recall per
 credential format, false positives, time and memory per image, and the
 growth of the backend image. No user data. The result decides D2.
 
-**Step 3: screening (G1)** (not started), behind a setting (for example
-`IMAGE_SCREENING=ocr|off`, requiring `IMAGE_INPUT_ENABLED`).
+**Step 3: screening (G1)**. **Implemented**, behind `IMAGE_SCREENING=ocr|off`
+(`ocr` by default, used with `IMAGE_INPUT_ENABLED` only), as planned here:
 
 - Screened on upload in the existing worker thread for early feedback, and
   enforced when the run loads its images (the `images` span), before any
@@ -402,6 +402,25 @@ growth of the backend image. No user data. The result decides D2.
   extracted text absent from logs, traces, audit and the database; rows
   removed with the attachment by expiry, deletion and reconciliation;
   screening disabled leaves behaviour unchanged.
+
+What the plan left open, or did differently:
+
+- **Two readings.** Each image is read at its size and enlarged by 1.25, and
+  every reading is checked as read and repaired
+  ([measured](ocr-benchmark.md#the-screening-as-built)).
+- **The process** is kept alive between images. A failure ends it, and the next
+  image starts another. It gets pixels only, no environment, no network.
+- **Transparent images** are read on white, on black and without transparency.
+- **At admission** the text is checked again only when the image has no result
+  for the engine and rules in use. The run requires the result once more when
+  it loads its images.
+- **A failure at upload** does not refuse the upload: the image is `pending`,
+  and a run that needs it screens it or answers `503`.
+- **Production** also refuses `GUARDIAN_DETECT_SECRETS=false` with image input
+  on: screening would then not look for credentials (D3, D7).
+- **The `sk-` rule** was reviewed, as the spike asked, and is unchanged. It is
+  the rule outputs and tool data go through, and a stricter shape would miss
+  keys there. Its false alarms are documented.
 
 **Step 4 (optional, not started): R1.** The Reviewer gets the screened text as quoted
 data when the run has images and screening is on; the review's scope says
@@ -420,11 +439,11 @@ All approved, D5 with a change. "Where" says which step carries each out.
 | --- | --- | --- | --- |
 | D1 | The Guardian never calls a model, for images as for text (rejects G3) | Approved: deterministic and rule-based | In force |
 | D2 | A local OCR engine and its language data in the backend image (engine chosen after the Step 2 spike); which languages | Approved in principle: benchmark Tesseract and RapidOCR in a separate pull request. **RapidOCR chosen** on 2026-12-22, for English and Portuguese | Step 2, [done](ocr-benchmark.md) |
-| D3 | What screening does with findings: block on credentials and blocked patterns, or record only | Approved: block the image | Step 3, not started |
-| D4 | Whether a person may override a screening finding and send the image anyway | Approved: no manual override | Step 3, not started |
+| D3 | What screening does with findings: block on credentials and blocked patterns, or record only | Approved: block the image | Step 3, implemented |
+| D4 | Whether a person may override a screening finding and send the image anyway | Approved: no manual override | Step 3, implemented |
 | D5 | Read tools in runs with images: unchanged, approval required, or denied | **Changed.** The recommendation was to leave them unchanged. Decided: sensitive reads and unclassified tools need approval; reads explicitly classified as low risk may stay automatic | Step 1, implemented |
 | D6 | Approval floor and provenance for runs with images and later runs of their conversation (T1 to T3) | Approved: every write needs approval, and requests carry the provenance | Step 1, implemented |
-| D7 | Screening required whenever `IMAGE_INPUT_ENABLED` is on (fail closed), with an explicit opt-out for development | Approved: mandatory in production, fail closed | Step 3, not started |
+| D7 | Screening required whenever `IMAGE_INPUT_ENABLED` is on (fail closed), with an explicit opt-out for development | Approved: mandatory in production, fail closed | Step 3, implemented |
 | D8 | Name the Reviewer's models and later runs of the conversation in the image notice (callers accept again) | Approved | Step 1, implemented |
 | D9 | The Reviewer: R0 now, R1 after G1, R2 not now | Approved: R0 with its limits recorded; R1 may follow screening; no R2 | R0: Step 1, implemented. R1: Step 4, not started |
 | D10 | No image to any additional model (G2, R2) without a separate approval, notice version and cost limit | Approved | In force |

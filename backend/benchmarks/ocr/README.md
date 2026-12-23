@@ -1,16 +1,17 @@
 # OCR benchmark
 
-Compares Tesseract and RapidOCR for the image screening proposed in
+Compares Tesseract and RapidOCR for the image screening of
 [the design decision](../../../docs/multimodal-guardian-reviewer.md) (Step 2,
 decision D2). The results are in [docs/ocr-benchmark.md](../../../docs/ocr-benchmark.md).
 Nothing here is part of the backend: the package and its Docker image contain
-only `app/`, and no backend code imports this directory.
+only `app/`, and no backend code imports this directory. Run it again before
+changing the versions of the `ocr` extra or `app/multimodal/ocr_repair.py`.
 
 | File | What it does |
 | --- | --- |
 | `corpus.py` | Draws 852 images from made-up text and random credentials, and passes each through the backend's `sanitize_image` |
-| `repair.py` | Undoes usual OCR mistakes inside credentials, before the Guardian's unchanged rules |
-| `run.py` | Reads every image with each engine, applies the Guardian, measures time and memory |
+| `run.py` | Reads every image with each engine, applies the Guardian to the text as read and repaired (`app/multimodal/ocr_repair.py`), measures time and memory |
+| `screening.py` | Gives every image to the backend's own screening and counts what it blocks |
 
 ## Run it
 
@@ -18,8 +19,9 @@ It needs Tesseract 5 with the `eng` and `por` data, and the DejaVu,
 Liberation and JetBrains Mono fonts. From `backend/`:
 
 ```bash
-pip install -e . -r benchmarks/ocr/requirements.txt
+pip install -e ".[ocr]"
 python -m benchmarks.ocr.run --work /tmp/ocr --tesseract /usr/bin/tesseract
+python -m benchmarks.ocr.screening --work /tmp/ocr    # reads the images of the first
 ```
 
 A run takes about 15 minutes on 4 cores, most of it RapidOCR. The recognised
