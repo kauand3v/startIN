@@ -50,6 +50,7 @@ import hashlib
 import logging
 import os
 import re
+import sqlite3
 import stat
 import unicodedata
 import uuid
@@ -58,14 +59,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core.db import SQLiteDatabase
 from app.core.tenancy import validate_tenant_id
 from app.security.audit import AuditLog, AuditOutcome
 
-from .errors import MediaError, MediaUnavailableError
+from .errors import (
+    ImageRejectedError,
+    MediaError,
+    MediaUnavailableError,
+    ScreeningUnavailableError,
+)
 from .images import ImageLimits, SanitizedImage, sanitize_image
+from .screening import ImageScreener, ImageScreening, Stage
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +90,8 @@ CREATE TABLE IF NOT EXISTS attachments (
     sha256 TEXT NOT NULL,
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    expires_at TEXT NOT NULL
+    expires_at TEXT NOT NULL,
+    screening TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_attachments_tenant ON attachments (tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_attachments_expiry ON attachments (expires_at);
@@ -159,6 +167,20 @@ class AttachmentRecord(BaseModel):
     created_by: str
     created_at: datetime = Field(default_factory=_now)
     expires_at: datetime
+    #: The last screening of the image (:mod:`.screening`), if any.
+    screening: ImageScreening | None = None
+
+
+def _record(row: sqlite3.Row) -> AttachmentRecord:
+    values = dict(row)
+    screening = values.pop("screening")
+    if isinstance(screening, str):
+        try:
+            values["screening"] = ImageScreening.model_validate_json(screening)
+        except ValidationError:
+            # Not a result this version understands: screened again before use.
+            logger.warning("stored image screening ignored attachment=%s", values["id"])
+    return AttachmentRecord.model_validate(values)
 
 
 class AttachmentRegistry:
@@ -168,6 +190,9 @@ class AttachmentRegistry:
     def __init__(self, db: SQLiteDatabase):
         self._db = db
         db.executescript(SCHEMA)
+        columns = {row["name"] for row in db.query("PRAGMA table_info(attachments)")}
+        if "screening" not in columns:  # databases from before the image screening
+            db.execute("ALTER TABLE attachments ADD COLUMN screening TEXT")
 
     @property
     def database(self) -> SQLiteDatabase:
@@ -175,7 +200,8 @@ class AttachmentRegistry:
 
     def add(self, record: AttachmentRecord) -> None:
         validate_tenant_id(record.tenant_id)
-        row = record.model_dump(mode="json")
+        row = record.model_dump(mode="json", exclude={"screening"})
+        row["screening"] = record.screening.model_dump_json() if record.screening else None
         columns = ", ".join(row)
         marks = ", ".join("?" for _ in row)
         self._db.execute(
@@ -188,7 +214,7 @@ class AttachmentRegistry:
             "SELECT * FROM attachments WHERE tenant_id = ? AND id = ? AND expires_at > ?",
             (tenant_id, attachment_id, now.isoformat()),
         )
-        return AttachmentRecord.model_validate(dict(row)) if row else None
+        return _record(row) if row else None
 
     def list(self, tenant_id: str, *, now: datetime, limit: int) -> builtins.list[AttachmentRecord]:
         rows = self._db.query(
@@ -196,7 +222,18 @@ class AttachmentRegistry:
             "ORDER BY created_at DESC, id LIMIT ?",
             (tenant_id, now.isoformat(), limit),
         )
-        return [AttachmentRecord.model_validate(dict(row)) for row in rows]
+        return [_record(row) for row in rows]
+
+    def set_screening(
+        self, tenant_id: str, attachment_id: str, sha256: str, screening: ImageScreening
+    ) -> bool:
+        """Keep the screening of the image whose digest is ``sha256``. ``False``
+        when the attachment is gone."""
+        updated = self._db.execute(
+            "UPDATE attachments SET screening = ? WHERE tenant_id = ? AND id = ? AND sha256 = ?",
+            (screening.model_dump_json(), tenant_id, attachment_id, sha256),
+        )
+        return updated > 0
 
     def count(self, tenant_id: str, *, now: datetime) -> int:
         row = self._db.query_one(
@@ -423,6 +460,7 @@ class AttachmentService:
         clock: Callable[[], datetime] = _now,
         on_purge: Callable[[int], None] | None = None,
         on_purge_report: Callable[[PurgeReport], None] | None = None,
+        screener: ImageScreener | None = None,
     ):
         if retention <= timedelta(0):
             raise ValueError("retention must be positive")
@@ -439,6 +477,9 @@ class AttachmentService:
         #: Told what each purge did, failures included (replaces ``on_purge``
         #: when set; see :func:`record_purge`).
         self.on_purge_report = on_purge_report
+        #: Screens the images runs may be given (``IMAGE_SCREENING``); ``None``:
+        #: images are not screened.
+        self.screener = screener
 
     def now(self) -> datetime:
         return self._clock()
@@ -474,6 +515,12 @@ class AttachmentService:
             created_at=created,
             expires_at=created + self.retention,
         )
+        if self.screener is not None:
+            # For the uploader to know now. An image with findings is kept
+            # like any other (its tenant can see and delete it), and one that
+            # could not be screened is screened before a run may use it.
+            with contextlib.suppress(ScreeningUnavailableError):
+                record.screening = await self.screener.screen(image.data)
         try:
             await asyncio.to_thread(self.files.write, tenant_id, record.id, image.data)
         except OSError as exc:
@@ -487,7 +534,84 @@ class AttachmentService:
             with contextlib.suppress(OSError):
                 self.files.delete(tenant_id, record.id)
             raise
+        if self.screener is not None:
+            self.screener.audit(
+                record.screening, tenant_id, record.id, actor=principal_id, stage="upload"
+            )
         return record, image
+
+    def needs_screening(self, record: AttachmentRecord) -> bool:
+        """Whether the image must be screened (again) before a run may use it."""
+        return self.screener is not None and not self.screener.is_current(record.screening)
+
+    async def require_screened(
+        self,
+        record: AttachmentRecord,
+        *,
+        actor: str,
+        stage: Stage,
+        data: bytes | None = None,
+        label: str = "the image",
+    ) -> None:
+        """Return only if a run may use the attachment: its screening found
+        nothing, with the engine and rules in use now. Without such a result
+        the image (``data``, read if not given) is screened now and the result
+        kept. Raises :class:`~.errors.ImageRejectedError` (a finding),
+        :class:`~.errors.ScreeningUnavailableError` (it could not be
+        screened), :class:`AttachmentNotFoundError` (deleted meanwhile) and
+        :class:`MediaUnavailableError` (the image cannot be read or the result
+        cannot be kept). Screenings, and refusals because of a kept one, are
+        audited. ``label`` is how the messages name the image. Does nothing
+        when images are not screened."""
+        screener, screening = self.screener, record.screening
+        if screener is None:
+            return
+        if screening is None or self.needs_screening(record):
+            screening = await self._screen_again(screener, record, data, actor=actor, stage=stage)
+        elif screening.outcome == "blocked":
+            screener.audit(screening, record.tenant_id, record.id, actor=actor, stage=stage)
+        if screening.outcome != "no_findings":
+            raise ImageRejectedError(
+                f"{label} was blocked by the image screening (rules: {', '.join(screening.rules)})",
+                rules=screening.rules,
+            )
+
+    async def _screen_again(
+        self,
+        screener: ImageScreener,
+        record: AttachmentRecord,
+        data: bytes | None,
+        *,
+        actor: str,
+        stage: Stage,
+    ) -> ImageScreening:
+        if data is None:
+            _, data = await self.read(record.tenant_id, record.id)
+        if hashlib.sha256(data).hexdigest() != record.sha256:
+            # The result would be kept for an image that was not screened.
+            logger.error("attachment does not match its record attachment=%s", record.id)
+            raise MediaUnavailableError(
+                "the stored image is damaged", code="attachment_storage_unavailable"
+            )
+        try:
+            screening = await screener.screen(data)
+        except ScreeningUnavailableError:
+            screener.audit(None, record.tenant_id, record.id, actor=actor, stage=stage)
+            raise
+        screener.audit(screening, record.tenant_id, record.id, actor=actor, stage=stage)
+        try:
+            kept = self.registry.set_screening(
+                record.tenant_id, record.id, record.sha256, screening
+            )
+        except Exception:
+            logger.exception("image screening not recorded attachment=%s", record.id)
+            raise MediaUnavailableError(
+                "the image screening could not be recorded: try again",
+                code="attachment_storage_unavailable",
+            ) from None
+        if not kept:
+            raise AttachmentNotFoundError("attachment not found")
+        return screening
 
     def get(self, tenant_id: str, attachment_id: str) -> AttachmentRecord:
         record = None

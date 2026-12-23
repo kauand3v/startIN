@@ -147,6 +147,7 @@ from .images import (
     ImageHistoryError,
     ImageInputError,
     ImageLoader,
+    ImageScreeningError,
     RunAttachment,
     for_agents,
     for_history,
@@ -859,7 +860,7 @@ class Orchestrator:
             try:
                 self._mark_images(run)
                 return await self.images.load(run.tenant_id, run.attachments)
-            except ImageHistoryError as exc:
+            except (ImageHistoryError, ImageScreeningError) as exc:
                 images_span.fail(str(exc))
                 run.fail(f"images not sent: {exc}")
             except AttachmentUnavailableError as exc:

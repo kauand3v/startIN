@@ -14,7 +14,14 @@ order (the error in brackets):
    attachment_not_found``);
 5. an agent the run may use can see images (``422 model_lacks_vision``);
 6. the caller accepted the current image processing notice (``428
-   consent_required``).
+   consent_required``);
+7. with ``IMAGE_SCREENING`` (on by default), the text in each image was
+   checked with the rules in use now and nothing was found (``422
+   image_rejected``). An image not checked yet (its upload could not, or the
+   rules changed since) is checked here, as a media request (``429
+   too_many_media_requests``); one that cannot be is refused (``503
+   image_screening_unavailable``). The run checks again when it loads its
+   images (:class:`app.multimodal.AttachmentImages`).
 
 Once the run is created, and before it can start, its use of each
 attachment is recorded (so deleting its conversation deletes them) and
@@ -27,6 +34,7 @@ images whose use was not recorded.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 
 from fastapi import HTTPException, Request, status
@@ -60,7 +68,7 @@ def _runtime(
     return runtime, service
 
 
-def resolve_attachments(
+async def resolve_attachments(
     request: Request,
     ids: list[str],
     *,
@@ -84,6 +92,7 @@ def resolve_attachments(
             f"a run may be given at most {limit} images, not {len(unique)}",
             code="too_many_attachments",
         )
+    records = [service.get(tenant_id, attachment_id) for attachment_id in unique]
     attachments = [
         RunAttachment(
             label=f"A{number}",
@@ -92,7 +101,7 @@ def resolve_attachments(
             width=record.width,
             height=record.height,
         )
-        for number, record in enumerate((service.get(tenant_id, i) for i in unique), start=1)
+        for number, record in enumerate(records, start=1)
     ]
     try:
         orchestrator.check_images(attachments, agent=agent, tenant_id=tenant_id)
@@ -102,6 +111,16 @@ def resolve_attachments(
     if notice is None:  # no agent can see images: check_images refused already
         raise MediaRejectedError("no model can see images", code="model_lacks_vision")
     runtime.consents.require(tenant_id=tenant_id, principal_id=principal.id, notice=notice)
+    for item, record in zip(attachments, records, strict=True):
+        slot = (
+            runtime.admitted(tenant_id, Modality.IMAGE)
+            if service.needs_screening(record)
+            else contextlib.nullcontext()
+        )
+        async with slot:
+            await service.require_screened(
+                record, actor=principal.id, stage="admission", label=f"image {item.label}"
+            )
     return attachments
 
 

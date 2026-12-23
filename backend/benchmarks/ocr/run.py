@@ -28,8 +28,8 @@ from functools import cache, partial
 from importlib.metadata import version
 from pathlib import Path
 
+from app.multimodal.ocr_repair import repair
 from benchmarks.ocr import corpus
-from benchmarks.ocr.repair import repair
 
 ENGINES = ("tesseract eng", "tesseract eng+por", "rapidocr")
 COSTED = (("tesseract eng", 1), ("tesseract eng+por", 1), ("rapidocr", 1), ("rapidocr", 4))
@@ -39,6 +39,8 @@ COST_IMAGES = 24
 @cache
 def _rapidocr(threads: int) -> Callable[[Path], str]:
     import cv2
+
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"  # on by default, to Microsoft
     from rapidocr import RapidOCR
 
     cv2.setNumThreads(threads)

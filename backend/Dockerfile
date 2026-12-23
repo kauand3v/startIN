@@ -18,7 +18,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY README.md* ./
 COPY app ./app
-RUN pip install .
+RUN pip install ".[ocr]"
 
 # Run as an unprivileged user.
 RUN useradd --create-home --uid 10001 koreai && mkdir -p /data && chown koreai /data

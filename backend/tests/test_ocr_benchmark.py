@@ -6,8 +6,8 @@ import random
 
 import pytest
 
+from app.multimodal.ocr_repair import repair
 from benchmarks.ocr import corpus
-from benchmarks.ocr.repair import repair
 
 
 def details(text: str) -> list[str]:

@@ -31,6 +31,10 @@ and multimodal workflows), with no user-facing feature of its own:
 - :mod:`.maintenance`: while the attachment service is not built, that
   reconciliation and the purge of expired attachments, at startup and every
   hour (:class:`AttachmentMaintenance`).
+- :mod:`.screening`: the text in an image is read on this server
+  (:mod:`.ocr`: RapidOCR in the process of :mod:`.ocr_worker`), its usual
+  reading mistakes undone (:mod:`.ocr_repair`), and checked with the
+  Guardian's rules before a model is given the image (:class:`ImageScreener`).
 - :mod:`.vision`: images for models (Phase 7.2b): the image processing
   notice (:func:`image_notice`) and the loader of a run's images
   (:class:`AttachmentImages`).
@@ -75,6 +79,7 @@ from .consent import (
 from .errors import (
     ClientDisconnectedError,
     ConsentRequiredError,
+    ImageRejectedError,
     MediaBusyError,
     MediaError,
     MediaErrorBody,
@@ -87,6 +92,7 @@ from .errors import (
     ProviderFailureError,
     ProviderMisconfiguredError,
     ProviderTimeoutError,
+    ScreeningUnavailableError,
     TranscriptRejectedError,
     UnsupportedMediaTypeError,
     UploadTimeoutError,
@@ -107,6 +113,7 @@ from .runtime import (
     build_attachment_service,
     build_multimodal_runtime,
 )
+from .screening import ImageScreener, ImageScreening, build_image_screener
 from .speech import SpeechRouter, SpeechToTextProvider, Transcript, TranscriptionRequest
 from .tempfiles import TempMediaStore, TempWorkspace
 from .usage import (
@@ -138,6 +145,9 @@ __all__ = [
     "ConsentRequiredError",
     "ConsentStore",
     "ImageLimits",
+    "ImageRejectedError",
+    "ImageScreener",
+    "ImageScreening",
     "InMemoryConsentStore",
     "InMemoryMediaUsageStore",
     "MediaBusyError",
@@ -170,6 +180,7 @@ __all__ = [
     "ReconciliationReport",
     "SQLiteConsentStore",
     "SanitizedImage",
+    "ScreeningUnavailableError",
     "SQLiteMediaUsageStore",
     "SpeechRouter",
     "SpeechToTextProvider",
@@ -182,6 +193,7 @@ __all__ = [
     "UploadTimeoutError",
     "attachments_dir_from_env",
     "build_attachment_service",
+    "build_image_screener",
     "build_multimodal_runtime",
     "check_duration",
     "detect_format",

@@ -84,8 +84,8 @@ a fake process, LLMs are scripted, and clocks are controllable.
 | `app/tools/` | Functional | Tool registry, permissions, approval policy, executor, approvals, REST connectors, tools file, sandbox tool. |
 | `app/integrations/slack/` | Partial | Slack client, tools, mentions, approval buttons, request signature verification. |
 | `app/security/` | Functional | API keys, RBAC (4 fixed roles), tenant permissions, audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
-| `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
-| `benchmarks/ocr/` | Not shipped | Comparison of OCR engines for the proposed image screening. Not part of the package or the Docker image. |
+| `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; image screening (`screening.py`, OCR in the separate process of `ocr_worker.py`); startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
+| `benchmarks/ocr/` | Not shipped | Comparison of OCR engines for the image screening. Not part of the package or the Docker image. |
 
 `tests/test_package_layout.py` keeps that layout in place.
 
@@ -526,13 +526,14 @@ start with a flag on and its requirement off.
 | `MULTIMODAL_ENABLED=true` | `media_consents`, `media_usage`, temp dir, `media_storage` readiness check. No route. | 7.0 |
 | `VOICE_ENABLED=true` | `/api/v1/audio/*` — `/notice`, `/consent`, `/transcriptions`, `/usage`. Transcript returned in response; not persisted, not logged, not cached. Guardian-checks text first (`422 transcript_rejected`). | 7.1 |
 | `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments, which keeps running (with the reconciliation of deleted conversations) when the flag is off. | 7.2a |
-| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. Tool calls other than low-risk reads wait for approval, also in the conversation's later runs (table `conversation_image_runs`); reviews say `image_content_checked: false`. | 7.2b |
+| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. The text in each image is read on the server (RapidOCR) and checked by the Guardian before any model sees it: `422 image_rejected` on a finding, `503 image_screening_unavailable` when it cannot be done, no override (`IMAGE_SCREENING=off` outside production only). Tool calls other than low-risk reads wait for approval, also in the conversation's later runs (table `conversation_image_runs`); reviews say `image_content_checked: false`. | 7.2b |
 
 Limits: `MEDIA_MAX_ACTIVE`, `AUDIO_MAX_BYTES`, `AUDIO_MIN_SECONDS`,
 `AUDIO_MAX_SECONDS`, `AUDIO_FORMATS`, `STT_MODEL`,
 `STT_FALLBACK_MODELS`, `IMAGE_MAX_BYTES`, `IMAGE_MAX_PIXELS`,
 `IMAGE_MAX_SIDE`, `IMAGE_FORMATS`, `ATTACHMENTS_RETENTION_DAYS`,
-`ATTACHMENTS_MAX_PER_TENANT`, `IMAGE_INPUT_MAX_PER_RUN`. See
+`ATTACHMENTS_MAX_PER_TENANT`, `IMAGE_INPUT_MAX_PER_RUN`,
+`IMAGE_SCREENING_TIMEOUT_SECONDS`, `IMAGE_SCREENING_MEMORY_MB`. See
 `docs/multimodal.md` for full detail and error codes.
 
 ## Health and readiness
@@ -559,9 +560,9 @@ shows error details.
 - **Approvals do not resume runs.** The run finishes, telling the user the
   action awaits approval; approving executes the stored call once. The
   originating run does not continue.
-- **Images are not screened.** Text inside an image reaches the model
-  unchecked. The approval rule above limits what follows; it does not detect
-  prompt injection.
+- **Image screening finds what OCR reads.** Credentials and blocked patterns in
+  handwriting, very small or hidden text can pass, and it does not detect
+  prompt injection. The approval rule above limits what follows.
 - **Runs cannot be deleted through the API.** No retention policy.
 - **Knowledge:** PDF only, text layer only, no OCR, no other formats.
   Changing to a different embedding model with different vector size
@@ -590,7 +591,7 @@ shows error details.
 | `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
-| `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening (not implemented). |
+| `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening, and what the screening finds. |
 | `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |
 | `../integrations/slack/README.md` | Slack app setup and security notes. |
 | `../prototypes/README.md` | Earlier prototypes kept for reference. |

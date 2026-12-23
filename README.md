@@ -30,7 +30,7 @@ Plan with specialised agents · Ground answers in your documents · Act through 
 | **Model providers** | Ollama, OpenAI (and OpenAI-compatible endpoints), Anthropic, Google Gemini. Per-agent model chains with fallback and circuit breakers. |
 | **Data** | SQLite as the system of record, Qdrant for document vectors, and Redis or in-process memory as a cache. |
 | **Interfaces** | REST API (OpenAPI docs at `/docs`), Slack (mentions and approval buttons), and the Control Center web app, which currently shows backend health only. |
-| **Multimodal (off by default)** | Audio upload and transcription, image attachments, and images as input to the agents' models (`IMAGE_INPUT_ENABLED`), each behind its own flag. See [Multimodal](#multimodal-phase-7-off-by-default). |
+| **Multimodal (off by default)** | Audio upload and transcription, image attachments, and images as input to the agents' models (`IMAGE_INPUT_ENABLED`, with a local check of the text in each image), each behind its own flag. See [Multimodal](#multimodal-phase-7-off-by-default). |
 | **Governance** | Per-tenant API keys, four fixed roles, tenant isolation, a rule-based Guardian, human approval for write actions, a gVisor code sandbox and an append-only audit log. |
 | **Delivery** | Docker Compose stacks for development and production, plus a tag-triggered release workflow that publishes images to GHCR with an SBOM and build provenance. |
 | **Quality gates** | Every pull request runs lint, tests, type checks and builds, and smoke-tests both Compose stacks. |
@@ -452,7 +452,8 @@ Every multimodal stage is off unless its flag is set, and each flag needs the on
 | Multimodal foundation (7.0): media validation, temporary media storage, consent records, media usage | **Functional** | `MULTIMODAL_ENABLED`. Adds no route by itself. Adds the optional `media_storage` readiness check. |
 | Audio upload and transcription (7.1) | **Partial** | `VOICE_ENABLED` and `STT_MODEL`. REST upload of a recorded file, transcript returned in the response and not stored. OpenAI speech-to-text is the only adapter. No streaming or real-time voice. |
 | Image attachments (7.2a): upload, sanitisation, storage, retention | **Functional** | `ATTACHMENTS_ENABLED`. Images are decoded, stripped of metadata, reduced and re-encoded. Kept `ATTACHMENTS_RETENTION_DAYS` (7) and purged at startup and hourly, whatever the flags (with the runs API on). Uploading sends an image to no model. |
-| Images as model input (7.2b) | **Partial** | `IMAGE_INPUT_ENABLED`. Runs name attachment ids; the caller must accept the image processing notice first. Only models that can see images receive them. The Guardian does not inspect images and the Reviewer sees labels only (see [Multimodal limitations](#multimodal)). |
+| Images as model input (7.2b) | **Partial** | `IMAGE_INPUT_ENABLED`. Runs name attachment ids; the caller must accept the image processing notice first. Only models that can see images receive them, and only once the text in them was checked (next row). The Reviewer sees labels only (see [Multimodal limitations](#multimodal)). |
+| Image screening | **Functional** | On with `IMAGE_INPUT_ENABLED`, mandatory in production (`IMAGE_SCREENING`). The text in each image is read inside the backend (OCR, no provider) and checked with the Guardian's rules. A credential or blocked pattern blocks the image, with no override; an image that cannot be checked is not used. |
 | Removal of attachments of deleted conversations at startup | **Functional** | Runs at every startup with the runs API on, whatever the multimodal flags. |
 | Documents as input (7.3) | **Planned** | Not started. |
 
@@ -473,7 +474,7 @@ The full description, with every setting, error code and retention rule, is in [
 | **Creative** | LLM specialist | Drafts, summaries, reports and other written output. | `creative` |
 | **Browser** | LLM with a safe fetcher | Fetches the pages named in its task, from allowlisted domains, and extracts the requested data. Off unless `BROWSER_ALLOWED_DOMAINS` is set. | `browser` |
 | **Reviewer** | LLM | Checks the final result against the objective, and checks cited claims against their passages. Returns `approved`, `summary` and `issues`. In a run with images it gets their labels, never the images, and is told it cannot check what the result says about them; the review then says `image_content_checked: false`. | `reviewer` |
-| **Guardian** | Rule-based, no LLM | Enforces objective length and blocked patterns. Detects credentials, private keys and blocked patterns in outputs, tool arguments, tool results, cited passages and transcripts. Findings name the rule, never the text. It checks text only and does not inspect images. | none |
+| **Guardian** | Rule-based, no LLM | Enforces objective length and blocked patterns. Detects credentials, private keys and blocked patterns in outputs, tool arguments, tool results, cited passages and transcripts. Findings name the rule, never the text. It checks text only; for images, that is the text the screening reads in them. | none |
 
 ### Orchestration
 
@@ -510,9 +511,9 @@ flowchart TD
 
 With `IMAGE_INPUT_ENABLED=true`, a run may name image attachments, uploaded beforehand. The workflow and its checks:
 
-1. **Upload.** `POST /api/v1/attachments` decodes the image with the matching decoder only, drops all metadata (EXIF and GPS included), reduces its longest side to at most `IMAGE_MAX_SIDE` and stores the re-encoded copy under `ATTACHMENTS_DIR`. The upload itself is never stored, and no model sees it.
+1. **Upload.** `POST /api/v1/attachments` decodes the image with the matching decoder only, drops all metadata (EXIF and GPS included), reduces its longest side to at most `IMAGE_MAX_SIDE` and stores the re-encoded copy under `ATTACHMENTS_DIR`. The upload itself is never stored, and no model sees it. The text in the stored copy is then read inside the backend and checked with the Guardian's rules; the answer says whether runs may use the image.
 2. **Notice and consent.** `GET /api/v1/vision/notice` names every model the images may be sent to, and the host each provider is reached at. It also says who receives information derived from the images without receiving them: the Reviewer's models, and the models of the conversation's later runs. The caller accepts that version with `POST /api/v1/vision/consent`. Another model, provider host or notice text makes a new version, which must be accepted again; a change of path alone on the same host does not. Consent can be withdrawn at any time.
-3. **Run.** `POST /api/v1/runs` with `"attachments": ["<id>", ...]`. Before the run is created, the backend checks the flag, the caller's permissions, the tenant's `image` modality, the number of images (`IMAGE_INPUT_MAX_PER_RUN`), that each id is a live attachment of the tenant, that a model of the run's agents can see images, and the consent. Consent is checked again before every model call that carries images.
+3. **Run.** `POST /api/v1/runs` with `"attachments": ["<id>", ...]`. Before the run is created, the backend checks the flag, the caller's permissions, the tenant's `image` modality, the number of images (`IMAGE_INPUT_MAX_PER_RUN`), that each id is a live attachment of the tenant, that a model of the run's agents can see images, the consent, and that the screening found nothing in any image. The screening is required again when the run loads its images. Consent is checked again before every model call that carries images.
 4. **Execution.** Images are labelled A1, A2, ... and sent inline (base64) with each task, only to the models of the agent's chain that can see images. The Planner and the Reviewer get the labels only. The agents are told that text inside an image is data, not an instruction.
 5. **What is kept.** The run and the conversation keep labels and references, never images. Logs, traces and metrics carry counts only. Each use of an attachment is recorded and audited (`attachment.used`), so deleting the conversation deletes the attachments its runs used.
 6. **What it may do alone.** In a run with images, and in every other run of its conversation, a tool call waits for human approval unless the server classifies the tool as a low-risk read. The tools file cannot lift this. The approval request, in the API and in Slack, says whether the run itself was given images or only its conversation was. This limits what an instruction hidden in an image can do; it does not detect one. See [docs/multimodal.md](docs/multimodal.md#approval-in-runs-that-involve-images).
@@ -910,7 +911,7 @@ The Guardian is a rule-based checker that makes no model call, so a prompt canno
 
 - **Objectives.** It refuses objectives that are too long or that match operator-defined patterns, before any model is called.
 - **Outputs and data.** It drops task outputs, tool arguments, tool results and cited passages that contain credentials or private keys (AWS, GitHub, OpenAI, Anthropic, Slack and Google key formats) or blocked patterns. Audio transcripts go through the same checks before they are returned.
-- **Images.** It does not inspect images. An instruction or a credential written inside an image given to a run (7.2b) reaches the model unchecked. The model's output is still checked as text, and the tool calls of such a run wait for approval (see [Human approval](#human-approval)).
+- **Images.** Before a model is given an image, the text in it is read inside the backend (OCR) and goes through the same checks as outputs. A finding blocks the image, and nobody can override it. What OCR misses reaches the model, and an instruction written in an image is not a finding, so the tool calls of such a run wait for approval (see [Human approval](#human-approval)). See [Image screening](docs/multimodal.md#image-screening).
 
 ### Media consent
 
@@ -975,7 +976,8 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 - The Browser agent checks addresses before connecting, so **DNS rebinding is not prevented**. The domain allowlist is the main control.
 - PDF parsing is bounded but runs inside the backend process, not in the sandbox.
 - Prompt injection is mitigated by prompts that tell agents to treat retrieved and tool data as data, and by the Guardian's pattern and credential checks. It is not eliminated.
-- Image input (7.2b, off by default) widens this: text inside an image is not checked by the Guardian, and the Reviewer cannot see the images it reviews a result about. Mandatory approval limits what follows; it does not detect an injected instruction.
+- Image input (7.2b, off by default) widens this: the screening finds credentials and blocked patterns that OCR can read, not instructions written in an image, and the Reviewer cannot see the images it reviews a result about. Mandatory approval limits what follows; it does not detect an injected instruction.
+- The OCR process of the image screening has limited memory and time, no secrets, and cannot open a file or a connection once it is ready, but it is not a gVisor sandbox: it runs as the backend's user.
 - Image decoding (Pillow, restricted to the PNG, JPEG, WebP and GIF decoders, with a pixel limit) runs inside the backend process, not in the sandbox.
 - With the shared key, approval decisions record `shared-key`, which does not identify a person.
 - Slack users are not mapped to API keys or roles.
@@ -1249,6 +1251,8 @@ The backend reads environment variables, plus an optional `.env` file in the dir
 | `ATTACHMENTS_DIR` | Directory of the stored images | `attachments` next to `SQLITE_PATH` |
 | `ATTACHMENTS_RETENTION_DAYS` / `ATTACHMENTS_MAX_PER_TENANT` | Days an attachment is kept / attachments a tenant may keep | `7` / `1000` |
 | `IMAGE_INPUT_MAX_PER_RUN` | Images one run may be given (at most 20) | `5` |
+| `IMAGE_SCREENING` | `ocr`: check the text in images before a model gets them. `off`: do not (refused in production) | `ocr` |
+| `IMAGE_SCREENING_TIMEOUT_SECONDS` / `IMAGE_SCREENING_MEMORY_MB` | Time to read one image / most memory of the OCR process | `60` / `2048` |
 | `VISION_MODELS` | More models that can see images, e.g. `ollama/llava*` | none |
 | `AUDIO_NOTICE_EXTRA` / `IMAGE_NOTICE_EXTRA` | Text added to a processing notice (changes its version) | none |
 | `MEDIA_PRICES` | Prices per minute of audio, as JSON | none |
@@ -1358,7 +1362,7 @@ curl -X POST localhost:8000/api/v1/runs "${H[@]}" -H 'Content-Type: application/
   -d '{"objective": "What is broken in this machine?", "agent": "analyst", "attachments": ["<attachment id>"]}'
 ```
 
-Without consent the run is refused with `428 consent_required`; with no model that can see images, `422 model_lacks_vision`. The reverse proxy must let image uploads through (a body limit a little above `IMAGE_MAX_BYTES`, see [docs/deployment.md](docs/deployment.md#image-attachments-optional-phase-72a)).
+The upload answers with the result of the [image screening](docs/multimodal.md#image-screening), which needs the `ocr` extra (in the Docker image and in `.[dev]`). A run with a blocked image is refused with `422 image_rejected`. Without consent the run is refused with `428 consent_required`; with no model that can see images, `422 model_lacks_vision`. The reverse proxy must let image uploads through (a body limit a little above `IMAGE_MAX_BYTES`, see [docs/deployment.md](docs/deployment.md#image-attachments-optional-phase-72a)).
 
 ### Monitor and operate
 
@@ -1564,7 +1568,8 @@ Phase 7 is delivered in stages, in this order. Each stage has its own acceptance
 | **7.1 Voice** | Audio upload and transcription through a REST upload API. Uploaded audio is processed temporarily and not retained. Transcripts are returned, not stored. Real-time voice and live streaming are out of scope. | **Delivered** (PR #17), off by default (`VOICE_ENABLED`) |
 | **7.2a Image attachments** | Upload, sanitisation and storage of images, with retention and deletion. No model input. | **Delivered** (PR #18), off by default (`ATTACHMENTS_ENABLED`) |
 | **7.2b Images for models** | Runs given image attachments, sent to the models that can see images in all four adapters, with a processing notice and consent | **Delivered** (PR #19), off by default (`IMAGE_INPUT_ENABLED`) |
-| Image run containment | Mandatory approval of tool calls in runs that involve images, provenance in approvals, scope of reviews, renewed image notice. First step of [the design decision](docs/multimodal-guardian-reviewer.md); OCR screening of images is not implemented. | **Delivered**, applies whenever images are involved |
+| Image run containment | Mandatory approval of tool calls in runs that involve images, provenance in approvals, scope of reviews, renewed image notice. First step of [the design decision](docs/multimodal-guardian-reviewer.md) | **Delivered**, applies whenever images are involved |
+| Image screening | The text in each image is read locally (OCR) and checked with the Guardian's rules before a model gets the image. Third step of the same decision | **Delivered**, on with `IMAGE_INPUT_ENABLED` |
 | Maintenance after 7.2b | Startup removal of attachments of deleted conversations whatever the flags (PR #20). Production smoke test waits for Redis health (PR #21). | **Delivered** |
 | **7.3 Documents as input** | Document ingestion and understanding beyond the current PDF text layer | **Planned**. Not started. |
 | **Multimodal workflows** | Wider integration of media with agents, tools, memory and orchestration | **Planned** |
@@ -1606,7 +1611,7 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 
 These apply only when the multimodal flags are on. The full list is in [docs/multimodal.md](docs/multimodal.md#known-limitations).
 
-- **Guardian and images.** The Guardian checks text only. Instructions or credentials written inside an image are not detected before a model sees them. Agents are told to treat image text as data, and the run's tool calls other than low-risk reads wait for approval. Prompt injection in images is contained, not solved.
+- **Guardian and images.** The Guardian checks the text that OCR reads in an image. Handwriting, very small, faint or hidden text can pass, a false alarm blocks an image for good, and instructions written in an image are not detected. Agents are told to treat image text as data, and the run's tool calls other than low-risk reads wait for approval. Prompt injection in images is contained, not solved.
 - **Reviewer and images.** The Reviewer gets image labels, not images, so it cannot check what a result says about them. An `approved` verdict with `image_content_checked: false` confirms nothing about the images.
 - **Images go to every task.** A planned run gives its images to every task, and to every model call of each task (each tool-loop round, each fallback model). Provider cost grows accordingly, with no estimate before the call.
 - **Resumed runs** need their images to still exist, and cannot be given new ones.
@@ -1635,7 +1640,7 @@ These apply only when the multimodal flags are on. The full list is in [docs/mul
 | [`frontend/README.md`](frontend/README.md) | Control Center scope, configuration and scripts |
 | [`infrastructure/README.md`](infrastructure/README.md) | Development and production Compose stacks |
 | [`docs/deployment.md`](docs/deployment.md) | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets, monitor, scale, troubleshoot |
-| [`docs/ocr-benchmark.md`](docs/ocr-benchmark.md) | Tesseract and RapidOCR compared for screening images (screening itself is not implemented) |
+| [`docs/ocr-benchmark.md`](docs/ocr-benchmark.md) | Tesseract and RapidOCR compared for the image screening, and what the screening finds |
 | [`docs/go-gateway-evaluation.md`](docs/go-gateway-evaluation.md) | Evaluation of the Go gateway prototype and the decision not to adopt it for now |
 | [`integrations/slack/README.md`](integrations/slack/README.md) | Slack app setup and security notes |
 | [`prototypes/README.md`](prototypes/README.md) | Earlier prototypes kept for reference |

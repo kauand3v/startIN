@@ -17,6 +17,10 @@ the run starts and before each task, whether who started the run still
 accepts the current notice: withdrawing consent
 (``DELETE /api/v1/vision/consent``) stops a run in progress from sending its
 images to any further task (a model request already sent cannot be recalled).
+
+With ``IMAGE_SCREENING`` (on by default), the loader returns an image only
+once its text was checked on this server and nothing was found
+(:mod:`.screening`).
 """
 
 from __future__ import annotations
@@ -28,13 +32,18 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from app.core.llm import ImageInput
-from app.orchestration.images import AttachmentUnavailableError, RunAttachment
+from app.orchestration.images import (
+    AttachmentUnavailableError,
+    ImageScreeningError,
+    RunAttachment,
+)
 
-from .attachments import AttachmentNotFoundError, AttachmentService
+from .attachments import AttachmentNotFoundError, AttachmentRecord, AttachmentService
 from .config import MultimodalSettings
 from .consent import ConsentRegistry, ProcessingNotice
-from .errors import MediaUnavailableError
+from .errors import ImageRejectedError, MediaUnavailableError, ScreeningUnavailableError
 from .formats import Modality
+from .runtime import SYSTEM_ACTOR
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +99,29 @@ class AttachmentImages:
                 # type differs): never send it.
                 logger.error("attachment does not match its record attachment=%s", item.id)
                 raise AttachmentUnavailableError(f"attachment {item.label} is damaged") from None
+            await self._require_screened(record, data, item.label)
         return images
+
+    async def _require_screened(self, record: AttachmentRecord, data: bytes, label: str) -> None:
+        """The last check before models are given the image: whatever happened
+        when it was uploaded or the run submitted, its text was screened with
+        the rules in use now, and nothing was found."""
+        try:
+            await self.service.require_screened(
+                record, data=data, actor=SYSTEM_ACTOR, stage="run", label=f"attachment {label}"
+            )
+        except AttachmentNotFoundError:
+            raise AttachmentUnavailableError(
+                f"attachment {label} was deleted or has expired"
+            ) from None
+        except ImageRejectedError as exc:
+            raise ImageScreeningError(exc.message) from None
+        except ScreeningUnavailableError:
+            raise ImageScreeningError(f"attachment {label} could not be screened") from None
+        except MediaUnavailableError:
+            raise ImageScreeningError(
+                f"the screening of attachment {label} could not be recorded"
+            ) from None
 
 
 def _days(value: float) -> str:
@@ -164,11 +195,20 @@ def image_notice(
     models = ", ".join(destinations)
     hosts = _reached_at(destinations, endpoints)
     reached = f" They are reached at {hosts}." if hosts else ""
+    screening = (
+        "Before that, the text in each image is read on this server, by software that sends it "
+        "to no provider, and an image in which credentials or patterns blocked by the operator "
+        "are found is not sent. The text read for this check is not kept. The check can miss "
+        "text: do not attach images that show passwords or keys. "
+        if settings.image_screening != "off"
+        else ""
+    )
     text = (
         "Images you attach to a run are sent, with the run's prompts, to the AI model "
         f"providers that run its tasks, among these models: {models}.{reached} Only those "
         "models receive the images themselves. Text that appears in an image is read by "
-        f"those models. {_derived_text(reviewer_models, endpoints)} This server keeps a "
+        f"those models. {screening}{_derived_text(reviewer_models, endpoints)} "
+        "This server keeps a "
         "sanitised copy "
         f"of each image (metadata removed, at most {settings.image_max_side} pixels on its "
         f"longest side) for {_days(settings.attachments_retention_days)}, or until you "

@@ -6,8 +6,9 @@ key almost perfectly still defeats them by putting a space in it, by reading
 second text to give to the *same* Guardian rules; it never replaces the text
 the engine returned, and it adds no rule.
 
-This is part of the measurement, not product code: it shows what a screening
-could reach with the rules unchanged, and what it would cost in false alarms.
+The image screening (:mod:`.screening`) checks both texts. What the repair
+finds, and its false alarms, are measured in docs/ocr-benchmark.md: measure
+again (``benchmarks/ocr``) after changing it.
 """
 
 from __future__ import annotations

@@ -15,6 +15,7 @@ from .images import (
     ImageHistoryError,
     ImageInputError,
     ImageLoader,
+    ImageScreeningError,
     RunAttachment,
 )
 from .plan import Plan, PlannedTask, PlanValidationError
@@ -33,6 +34,7 @@ __all__ = [
     "AttachmentUnavailableError",
     "ConversationMemory",
     "ImageHistoryError",
+    "ImageScreeningError",
     "ImageInputError",
     "ImageLoader",
     "InMemoryRunStore",
