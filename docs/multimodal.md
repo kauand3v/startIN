@@ -795,7 +795,8 @@ credentials.
 - **Time.** On 4 cores: 1.5 s for a 1,280 x 800 screenshot with some lines of
   text. An image full of 12 px text, the worst case, takes 10 s at that size and
   23 s at 1,568 x 1,568. An upload waits for it. One image is read at a time;
-  the others wait. Images with transparent parts take up to three times as long.
+  the others wait. Images with transparent parts take up to three times as long,
+  within the same limit (`IMAGE_SCREENING_TIMEOUT_SECONDS`).
 - **Memory.** About 200 MB while idle and 1 GB at the peak. The limit counts
   what the process allocates, which is a little more: 1.2 GB at the peak.
 - **Larger images.** A 3,000 x 3,000 image full of small text takes 90 s and

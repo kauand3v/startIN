@@ -2,10 +2,10 @@
 
 :class:`OcrEngine` starts :mod:`.ocr_worker` once, keeps it alive (loading
 the models takes seconds) and gives it one image at a time, as pixels already
-decoded. A reading that takes longer than ``timeout_seconds``, or that fails
-in any way (a crash, the memory limit, an answer that makes no sense), ends
-the process and raises :class:`OcrError`; the next reading starts a new one.
-No answer is ever taken as "no text".
+decoded. An image that takes longer than ``timeout_seconds``, all its
+renderings together, or that fails in any way (a crash, the memory limit, an
+answer that makes no sense), ends the process and raises :class:`OcrError`; the
+next reading starts a new one. No answer is ever taken as "no text".
 
 The process gets no environment variable, so none of the backend's secrets,
 and what it prints is discarded. The text it returns is never logged here.
@@ -21,6 +21,7 @@ import struct
 import subprocess  # noqa: S404 - runs our own script, no shell
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -72,25 +73,33 @@ class OcrEngine:
             )
         except OSError as exc:
             raise OcrError(f"the OCR process cannot be started: {type(exc).__name__}") from None
-        name = str(self._exchange(None, START_TIMEOUT_SECONDS).get("engine") or "")
+        reply = self._exchange(None, START_TIMEOUT_SECONDS, time.monotonic())
+        name = str(reply.get("engine") or "")
         if not name or (self.name and name != self.name):
             self._stop()
             raise OcrError("the OCR engine changed since the server started: restart the server")
         self.name = name
 
-    async def read(self, image: Image.Image) -> list[str]:
-        """The text of ``image`` (``RGB``), one string per reading."""
+    async def read(self, *renderings: Image.Image) -> list[str]:
+        """The text of one image, given as its ``RGB`` renderings: one string
+        per reading of each. ``timeout_seconds`` is for all of them."""
         if self._closed:
             raise OcrError("the server is shutting down")
-        return await asyncio.get_running_loop().run_in_executor(self._thread, self._read, image)
+        return await asyncio.get_running_loop().run_in_executor(
+            self._thread, self._read, renderings
+        )
 
-    def _read(self, image: Image.Image) -> list[str]:
+    def _read(self, renderings: tuple[Image.Image, ...]) -> list[str]:
         if self._closed:  # since it was queued
             raise OcrError("the server is shutting down")
         if self._process is None:
             self.start()
+        started = time.monotonic()
+        return [text for image in renderings for text in self._texts(image, started)]
+
+    def _texts(self, image: Image.Image, started: float) -> list[str]:
         request = _SIZE.pack(*image.size) + image.convert("RGB").tobytes()
-        texts = self._exchange(request, self.timeout_seconds).get("texts")
+        texts = self._exchange(request, self.timeout_seconds, started).get("texts")
         if (
             not isinstance(texts, list)
             or len(texts) != len(SCALES)
@@ -100,9 +109,10 @@ class OcrEngine:
             raise OcrError("the OCR process gave an unexpected answer")
         return texts
 
-    def _exchange(self, request: bytes | None, timeout: float) -> dict[str, object]:
+    def _exchange(self, request: bytes | None, timeout: float, started: float) -> dict[str, object]:
         """Send ``request`` (if any) and return the process's next message.
-        Anything else than a usable message ends the process."""
+        Anything else than a usable message within ``timeout`` seconds of
+        ``started`` ends the process."""
         process = self._process
         if process is None or process.stdin is None or process.stdout is None:
             raise OcrError("the OCR process is not running")
@@ -112,7 +122,7 @@ class OcrEngine:
             expired.set()
             process.kill()
 
-        timer = threading.Timer(timeout, expire)
+        timer = threading.Timer(max(started + timeout - time.monotonic(), 0), expire)
         timer.daemon = True
         timer.start()
         problem = "the OCR process ended unexpectedly"

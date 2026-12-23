@@ -2,6 +2,7 @@
 misbehave, then the real engine on small images of each credential format."""
 
 import asyncio
+import io
 import json
 import os
 import random
@@ -14,7 +15,13 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from app.agents import GuardianAgent
-from app.multimodal import ocr, ocr_repair, ocr_worker
+from app.multimodal import (
+    ImageScreener,
+    ScreeningUnavailableError,
+    ocr,
+    ocr_repair,
+    ocr_worker,
+)
 from app.multimodal.ocr import OcrEngine, OcrError
 from benchmarks.ocr import corpus
 
@@ -105,6 +112,21 @@ def test_a_reading_that_takes_too_long_is_stopped(fake):
         read(engine)
     assert time.monotonic() - started < 10
     assert process.poll() is not None
+
+
+def test_the_time_limit_is_for_the_image_not_for_each_rendering_of_it(fake):
+    engine = fake("time.sleep(0.6); send({'texts': ['', '']})", timeout=1.5)
+    engine.start()
+    screener = ImageScreener(engine, GuardianAgent())
+
+    def screen(alpha):
+        data = io.BytesIO()
+        Image.new("RGBA", (4, 4), (0, 0, 0, alpha)).save(data, format="PNG")
+        return asyncio.run(screener.screen(data.getvalue()))
+
+    assert screen(alpha=255).outcome == "no_findings"  # read once
+    with pytest.raises(ScreeningUnavailableError):  # read three times
+        screen(alpha=128)
 
 
 def test_another_engine_after_a_restart_is_refused(fake):

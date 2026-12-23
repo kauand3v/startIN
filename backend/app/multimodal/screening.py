@@ -80,9 +80,9 @@ class TextReader(Protocol):
     #: Versions of the engine and its models.
     name: str
 
-    async def read(self, image: Image.Image) -> list[str]:
-        """The text of an ``RGB`` image, one string per reading of it.
-        Raises :class:`.ocr.OcrError`."""
+    async def read(self, *renderings: Image.Image) -> list[str]:
+        """The text of one image, given as its ``RGB`` renderings: one string
+        per reading of each. Raises :class:`.ocr.OcrError`."""
         ...
 
     async def aclose(self) -> None: ...
@@ -114,9 +114,7 @@ class ImageScreener:
         :class:`.errors.ScreeningUnavailableError` when any part of it could
         not be read or checked."""
         try:
-            texts: list[str] = []
-            for image in await asyncio.to_thread(_renderings, data):
-                texts += await self.reader.read(image)
+            texts = await self.reader.read(*await asyncio.to_thread(_renderings, data))
             found = await asyncio.to_thread(self._findings, texts)
         except OcrError:  # logged by the reader
             raise ScreeningUnavailableError from None

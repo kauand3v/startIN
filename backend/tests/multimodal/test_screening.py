@@ -43,8 +43,8 @@ class FakeReader:
         self.images: list[Image.Image] = []
         self.closed = False
 
-    async def read(self, image):
-        self.images.append(image)
+    async def read(self, *renderings):
+        self.images.extend(renderings)
         if self.error is not None:
             raise self.error
         return [self.text, ""]
@@ -91,7 +91,7 @@ def test_a_finding_blocks_and_names_its_rule_only(text, rules, count):
 
 def test_every_reading_is_checked():
     class Two(FakeReader):
-        async def read(self, image):
+        async def read(self, *renderings):
             return ["nothing here", KEY]
 
     assert screen(Two()).outcome == "blocked"
