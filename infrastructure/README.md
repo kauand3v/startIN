@@ -107,15 +107,17 @@ Setup and manifest: `integrations/slack/README.md`.
 
 ### Feature flags and Phase 7
 
-The backend exposes additional flags not wired into these Compose files by
-default — e.g. `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED`, `METRICS_ENABLED`,
-`MULTIMODAL_ENABLED`, `VOICE_ENABLED`, `ATTACHMENTS_ENABLED`,
-`IMAGE_INPUT_ENABLED`, `SANDBOX_ENABLED`. Set them in
-`infrastructure/compose/.env` (dev) or `production.env` (prod). The development
-stack passes only the variables listed in `docker-compose.yml`, which do not
-include the four Phase 7 flags, so multimodal can be tried there only by adding
-them to that file; the production stack passes all of `production.env`. For
-Phase 7 detail see `docs/multimodal.md`.
+Set `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED`, `TOOLS_ENABLED`, `METRICS_ENABLED`
+and `SANDBOX_ENABLED` in `infrastructure/compose/.env` (dev) or
+`production.env` (prod).
+
+The development stack passes from `.env` only the variables listed in
+`docker-compose.yml`. The Phase 7 flags and settings are not among them, and
+neither are some limits
+([the list](../docs/configuration.md#where-to-set-them)). To use one of them,
+put it in `connectors.env`, which reaches the backend whole, or add it to
+`docker-compose.yml`. The production stack passes all of `production.env`. For
+Phase 7 detail see [docs/multimodal.md](../docs/multimodal.md).
 
 ## Shutdown behavior
 
@@ -194,19 +196,18 @@ secret rotation, monitoring, scaling limits) is `docs/deployment.md`.
 - No CPU or memory sizing benchmarks have been published for either stack.
 - Streaming (SSE/WebSocket) is not part of the current stacks; clients poll.
 - Phase 7 multimodal flags exist in the backend, off by default. The
-  development stack does not pass them, and `production.env.example` has no
+  development stack does not pass them from `.env`, and `production.env.example` has no
   lines for them yet.
 
 ## Further documentation
 
 | Document | Contents |
 |---|---|
-| `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
+| `../README.md` | Front page of startIN. |
 | `../backend/README.md` | Backend reference: configuration, agents, knowledge, tools, security, Phase 6. |
 | `../frontend/README.md` | Control Center scope, configuration, scripts. |
+| `../docs/README.md` | Index of the documentation, with getting started, configuration and architecture. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets, monitor, scale. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
 | `../integrations/slack/README.md` | Slack app setup and security notes. |
 | `../prototypes/README.md` | Earlier prototypes kept for reference. |
-```
-
