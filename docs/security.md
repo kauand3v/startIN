@@ -5,6 +5,7 @@ How startIN protects data, limits what agents can do and keeps secrets, and what
 - [Trust boundaries](#trust-boundaries)
 - [API keys](#api-keys)
 - [Authorisation](#authorisation)
+- [Control Center sessions](#control-center-sessions)
 - [Tenant isolation](#tenant-isolation)
 - [Secrets](#secrets)
 - [Outbound traffic](#outbound-traffic)
@@ -58,6 +59,16 @@ In a Compose stack, put `docker compose … exec backend` in front.
 ## Authorisation
 
 Four fixed [roles](governance.md#roles) decide what a key can do. Every route declares its permission, and a test fails if one does not. What agents can do is a separate question, answered by [grants, tenant permissions and approvals](governance.md).
+
+## Control Center sessions
+
+Whoever signs in to the [Control Center](frontend.md#sign-in) hands it their API key. Its server keeps the key inside an encrypted, `HttpOnly`, `SameSite=Strict` cookie for 12 hours and sends it to the backend with each call.
+
+- It forwards a fixed list of backend routes. The backend checks the permission of every call.
+- Changes need the same origin and a header that other sites cannot send. Pages carry a Content-Security-Policy with a nonce.
+- Text written by a model is shown without HTML and without loading images.
+- **Signing out deletes the cookie and nothing else.** A stolen copy works until it ends. Revoke the key.
+- **Attempts to sign in are not limited.** Put a limit in your reverse proxy.
 
 ## Tenant isolation
 
@@ -136,6 +147,7 @@ CI starts this stack and checks it with `prod-smoke-test.sh`. It has not been th
 - **Data at rest is not encrypted** by startIN. Use disk encryption.
 - **Runs, audit events and usage** have no retention limit and cannot be deleted through the API.
 - **Resuming a run can repeat an action** that had already reached another system. See [Resume](execution-engine.md#resume).
-- **Requests are not rate limited.** Work in progress is.
+- **Requests are not rate limited**, sign-in attempts included. Work in progress is.
+- **A copied session cookie** of the Control Center works for up to 12 hours, or until its key is revoked.
 - **Slack users** are not linked to API keys or roles.
 - **`/docs` and `/openapi.json`** need no key, in production too.

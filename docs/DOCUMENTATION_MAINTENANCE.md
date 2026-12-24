@@ -74,7 +74,7 @@ Use one of these five words when a reader could be in doubt:
 | A provider, routing, fallback, cache, prices | [Providers](providers.md), and the provider table in both READMEs |
 | Audio, images, consent, screening | [Multimodal](multimodal.md) |
 | Authentication, secrets, network checks, sandbox, a known gap | [Security](security.md). [SECURITY.md](../SECURITY.md) when the way to report changes |
-| The Control Center (`frontend/`) | [Frontend](frontend.md), [`frontend/README.md`](../frontend/README.md), [Screenshots](screenshots.md) |
+| The Control Center (`frontend/`) | [Frontend](frontend.md), [`frontend/README.md`](../frontend/README.md), [Screenshots](screenshots.md), [Demonstrations](demonstrations.md) |
 | Stacks, images, backup, restore, release (`infrastructure/`, `.github/workflows/`) | [Deployment](deployment.md), [`infrastructure/README.md`](../infrastructure/README.md) |
 | A component, a store or a dependency between them | [Architecture](architecture.md) |
 | A command somebody runs to install or start | [Getting started](getting-started.md), Quickstart in both READMEs, [CONTRIBUTING.md](../CONTRIBUTING.md) |
@@ -129,8 +129,8 @@ Draw only what exists. Do not draw a planned component with a dashed line: leave
 
 - A screenshot is a capture of the running application on a named commit, with its real backend. **Never make one by hand, edit its content or generate it.**
 - Demo data is invented and says so. No real names, keys, addresses or documents.
-- The page [Screenshots](screenshots.md) says how to capture again, and the [asset inventory](../assets/INVENTORY.md) records date and commit.
-- A recording shows an interaction that works. Until there is one, the page says that there are none.
+- The pages [Screenshots](screenshots.md) and [Demonstrations](demonstrations.md) say how to capture again, and the [asset inventory](../assets/INVENTORY.md) records date and commit.
+- A recording shows an interaction that works. Waiting may be played faster, and the page says so.
 - A **concept** is a design that is not implemented. It carries the words "visual concept" in its caption and its text alternative, and never appears under "Screenshots". It is removed when the real screen exists.
 
 ## Badges

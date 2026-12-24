@@ -18,7 +18,7 @@ From a clone to a first run, and then documents, tools and approvals. Everything
 |---|---|
 | Docker with Compose v2 | For the stack below. [Without Docker](#without-docker) also works. |
 | A model | Ollama, included as an option, or a key for OpenAI, Anthropic or Google. |
-| `curl` | The API is the way to use agents today. The Control Center only shows health. |
+| A browser or `curl` | The Control Center and the API do the same work. The examples here use the API. |
 
 Local models need memory: `llama3.1` is a download of several gigabytes.
 
@@ -72,7 +72,7 @@ curl localhost:8000/ready
 | Address | What |
 |---|---|
 | <http://localhost:8000/docs> | Interactive API |
-| <http://localhost:3000> | Control Center |
+| <http://localhost:3000> | Control Center. Sign in with `$RUNS_API_KEY` and a workspace, for example `acme` |
 | <http://localhost:6333> | Qdrant |
 
 ## 3. Your first run

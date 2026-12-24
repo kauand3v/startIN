@@ -105,7 +105,7 @@ Slack requests do not carry an API key. Each one is verified against the Slack s
 | Observability | `app/observability/` | Request middleware, traces, Prometheus metrics, token and cost ledger. |
 | Core services | `app/core/` | Settings, logging, SQLite helper, tenant ids, outbound address checks, cache, readiness, backups. |
 | Multimodal | `app/multimodal/` | Media validation, speech-to-text, image sanitisation and attachments, notices and consent, image screening. Off by default. |
-| Control Center | `frontend/` | A backend health overview and its server-side proxy. See [Frontend](frontend.md). |
+| Control Center | `frontend/` | The web interface, and a server that keeps the session and forwards an allowed list of routes. It stores nothing. See [Frontend](frontend.md). |
 
 `tests/test_package_layout.py` keeps this layout in place.
 
@@ -183,8 +183,9 @@ Each store creates its own tables when its feature is first used. There is no mi
 | Storage | SQLite, Qdrant 1.20.4, Redis 8.12 | Versions pinned in Compose and CI. |
 | Documents and media | pypdf, Pillow, tinytag, python-multipart, RapidOCR | RapidOCR is the optional `ocr` extra. |
 | Metrics | prometheus-client | `GET /metrics`. |
-| Control Center | Next.js 14, React 18, TypeScript 5, Tailwind CSS 3, Zod | Standalone build. |
+| Control Center | Next.js 16, React 19, TypeScript 5, Tailwind CSS 3, TanStack Query, Zustand, Zod, three.js | Standalone build. |
 | Quality | pytest, Ruff, Vitest, Testing Library, ESLint, `tsc` | All run in CI. |
+| Browser tests | Playwright, axe | Run by hand with `npm run e2e`. |
 | Delivery | Docker, Docker Compose, GitHub Actions | Release images are defined for GHCR and have not been published. |
 
 There is no agent framework (LangChain or similar), no WebSocket and no message queue.
@@ -203,7 +204,7 @@ startIN/
 ├── infrastructure/compose/     Development and production stacks, smoke tests
 ├── integrations/slack/         Slack app manifest and setup
 ├── docs/                       This documentation
-├── assets/                     Brand files, badges and screenshots
+├── assets/                     Brand files, badges, screenshots and recordings
 ├── scripts/                    Demo data and capture, brand files, documentation checks
 ├── prototypes/                 Earlier Python and Go code. Not used by the product.
 └── .github/workflows/          ci.yml and release.yml

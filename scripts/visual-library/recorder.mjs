@@ -7,12 +7,12 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { VIEWPORT } from "./lib.mjs";
 
+// Added at the first movement, not when the page loads: an element that React
+// does not know would make it report an error while it takes over the page.
 const CURSOR = `(() => {
   const dot = document.createElement("div");
   dot.style.cssText = "position:fixed;z-index:2147483647;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #0008;background:#ffffff38;pointer-events:none;left:-50px;top:-50px;transition:transform .15s";
-  const mount = () => document.body ? document.body.append(dot) : requestAnimationFrame(mount);
-  mount();
-  addEventListener("mousemove", (e) => { dot.style.left = e.clientX + "px"; dot.style.top = e.clientY + "px"; }, true);
+  addEventListener("mousemove", (e) => { if (!dot.isConnected) document.body.append(dot); dot.style.left = e.clientX + "px"; dot.style.top = e.clientY + "px"; }, true);
   addEventListener("mousedown", () => { dot.style.transform = "scale(.65)"; }, true);
   addEventListener("mouseup", () => { dot.style.transform = ""; }, true);
 })()`;
@@ -23,21 +23,27 @@ export async function addCursor(context) {
 
 export class Recorder {
   constructor(page, name, { work, out }) {
-    Object.assign(this, { page, name, out, dir: join(work, name), frames: [], waits: [] });
+    Object.assign(this, { page, name, out, dir: join(work, name), frames: [], waits: [], waiting: false });
   }
 
   async start() {
+    await this.page.screenshot(); // Returns when the page is drawn, its 3D scene too.
     rmSync(this.dir, { recursive: true, force: true });
     mkdirSync(this.dir, { recursive: true });
     this.cdp = await this.page.context().newCDPSession(this.page);
     this.cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+      this.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+      // Five frames a second are enough for a stretch that is played faster.
+      if (this.waiting && metadata.timestamp - this.frames.at(-1)?.at < 0.2) return;
       const file = `${String(this.frames.length).padStart(6, "0")}.jpg`;
       writeFileSync(join(this.dir, file), Buffer.from(data, "base64"));
       this.frames.push({ file, at: metadata.timestamp });
-      this.cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
     });
+    // One size for every frame. still() makes the browser send larger ones, and
+    // ffmpeg starts its filters again when the size changes: a GIF then loses
+    // everything before that moment.
     await this.cdp.send("Page.startScreencast", {
-      format: "jpeg", quality: 95, maxWidth: VIEWPORT.width * 2, maxHeight: VIEWPORT.height * 2,
+      format: "jpeg", quality: 95, maxWidth: VIEWPORT.width, maxHeight: VIEWPORT.height,
     });
   }
 
@@ -55,14 +61,29 @@ export class Recorder {
   /** Run `work` and play the time it took in about `seconds`. */
   async wait(seconds, work) {
     const from = Date.now() / 1000;
+    this.waiting = true;
     const result = await work();
+    this.waiting = false;
     this.waits.push({ from, to: Date.now() / 1000, seconds });
     return result;
   }
 
-  async stop({ fps = 30, width = 1440, gif = false } = {}) {
-    const end = Date.now() / 1000;
+  /** The still image shown where video does not play. */
+  async still() {
+    mkdirSync(this.out, { recursive: true });
+    const png = join(this.dir, "still.png");
+    await this.page.screenshot({ path: png });
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", png, "-c:v", "libwebp", "-quality", "86", join(this.out, `${this.name}.webp`)]);
+  }
+
+  async stop() {
+    this.end = Date.now() / 1000;
     await this.cdp.send("Page.stopScreencast");
+  }
+
+  /** Writes the files. Separate from stop(), so that nothing is encoded while another scene is recorded. */
+  encode({ fps = 30, width = 1440, gif = false } = {}) {
+    const { end } = this;
     const speed = (at) => {
       const w = this.waits.find((x) => at >= x.from && at < x.to);
       return w ? Math.max(1, (w.to - w.from) / w.seconds) : 1;

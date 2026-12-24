@@ -1,6 +1,6 @@
 # Roadmap
 
-What is done, what is being built and what may come. Last reviewed on **23 December 2026** against `main` at `81bb73d`. Changes already made are in the [changelog](../CHANGELOG.md).
+What is done, what is being built and what may come. Last reviewed on **24 December 2026** against `main` at `cd0f09a` and pull request [#29](https://github.com/kauand3v/startIN/pull/29). Changes already made are in the [changelog](../CHANGELOG.md).
 
 Planned items are intentions, not promises, and have no dates.
 
@@ -94,11 +94,13 @@ Planned items are intentions, not promises, and have no dates.
 
 | Item | Status | Notes |
 |---|---|---|
-| Health overview | **Completed** | The only working screen on `main` |
-| New Control Center with the startIN design | **In progress** | Written on a local copy. Not merged. [Milestone](#a-control-center-you-can-work-in) |
-| Read-only workspace route for it (`GET /api/v1/workspace`) | **In progress** | Same |
-| Screens for runs, approvals, documents, usage and audit | **In progress** | Part of the same work. Scope is confirmed when it is merged |
-| Removal of the simulated `/dashboard` | **Planned** | |
+| Control Center: objectives, executions, approvals, documents, audit, use and cost | **Completed** | Browser tests run by hand with a simulated model. [What has been tested](frontend.md#what-has-been-tested) |
+| Read-only workspace route (`GET /api/v1/workspace`) | **Completed** | |
+| Browser tests in CI | **Planned** | `npm run e2e` runs by hand |
+| Live updates without polling | **Planned** | Needs an event stream in the backend |
+| History past the 100 latest runs | **Planned** | Needs paging in the backend |
+| Voice input in the Control Center | **Under investigation** | The API can transcribe audio already |
+| Removal of the simulated `/dashboard` from the code | **Planned** | A production build no longer serves it |
 
 ## Integrations
 
@@ -141,8 +143,8 @@ Planned items are intentions, not promises, and have no dates.
 | CI on every pull request | **Completed** | Lint, format, tests, builds and both stacks |
 | Test that checks the documentation | **Completed** | Links, the README's CI badge and flag tree, the restore procedure |
 | Second documentation check in CI | **Planned** | `scripts/docs/check.py` compares the API reference and the settings with the code. It runs by hand today |
-| Documentation set, changelog, contribution guide | **Completed** when this page is on `main` | |
-| Licence | **Completed** when [`LICENSE`](../LICENSE) is on `main` | MIT, for the Community Edition |
+| Documentation set, changelog, contribution guide | **Completed** | |
+| Licence | **Completed** | [MIT](../LICENSE), for the Community Edition |
 | Backend type check in CI | **Planned** | mypy reports 56 errors in 17 files with default settings |
 | One `.env` file that works for every setting | **Planned** | [Part of it is ignored today](configuration.md#where-to-set-them) without `--env-file` |
 | Clean-up of `prototypes/` | **Planned** | Issue [#2](https://github.com/kauand3v/startIN/issues/2) describes the old code |
@@ -159,14 +161,13 @@ A milestone is complete when **every** line is true, on `main`, with the evidenc
 - A run that waited for an approval continues after it, also when the backend was restarted in between.
 - [Execution engine](execution-engine.md#resume) and [Governance](governance.md#approvals-and-the-run) describe the new behaviour, and their warnings are gone.
 
-### A Control Center you can work in
+### A Control Center ready for other people
 
-- A person can sign in, start a run, follow it, read the result with its citations and decide an approval, against a real backend.
-- API keys never reach the browser's JavaScript.
-- Every number on the screen comes from the backend. Nothing is simulated.
-- Errors, empty lists and a stopped backend each have a state of their own.
-- The main flows have automated browser tests, and keyboard and contrast checks pass.
-- Screenshots and [Frontend](frontend.md) are replaced in the same merge.
+- `npm run e2e` runs in CI on every pull request.
+- Its image runs in the production stack, and somebody went through the main pages over HTTPS, with `SESSION_SECRET` set and the model they mean to use.
+- The images and CI use a Node.js version that still gets updates.
+- Images in objectives and the shared-key sign-in have browser tests.
+- It was tried in Firefox and Safari, and with a screen reader.
 
 ### First release
 

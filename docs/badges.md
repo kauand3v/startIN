@@ -2,7 +2,7 @@
 
 Every badge in [README.md](../README.md) and [README.pt-BR.md](../README.pt-BR.md), where its value comes from and how it stays true. A badge that cannot be traced to a source is not used.
 
-Last verified on **23 December 2026**, against `main` at `81bb73d`.
+Last verified on **24 December 2026**, against `main` at `cd0f09a` and pull request [#29](https://github.com/kauand3v/startIN/pull/29).
 
 - [Badges in use](#badges-in-use)
 - [How the values were verified](#how-the-values-were-verified)
@@ -16,7 +16,8 @@ Last verified on **23 December 2026**, against `main` at `81bb73d`.
 | **CI** | GitHub Actions, [`ci.yml`](../.github/workflows/ci.yml) on `main` | The last CI run on `main` passed or failed. It covers lint, format, automated tests, builds and both Compose stacks. | **Automatic.** GitHub draws it. | **Verified.** The workflow is active, its last run on `main` succeeded and the image loads. |
 | **status: pre-alpha** | No version tag, no release, version `0.1.0` in `backend/pyproject.toml` | Not released, may change without notice, not recommended for production | By hand, with the first release | **Verified.** 0 tags, 0 releases |
 | **Python 3.11 \| 3.12** | Test matrix of `ci.yml` | Versions the backend is tested on in CI. `pyproject.toml` allows 3.11 and newer. | By hand, when the matrix changes | **Verified** |
-| **Next.js 14** | `frontend/package.json` (`^14.2.0`) | Major version of the Control Center's framework | By hand, on a major upgrade | **Verified** |
+| **Next.js 16** | `frontend/package.json` (`^16.5.3`) | Major version of the Control Center's framework | By hand, on a major upgrade | **Verified** |
+| **license: MIT** | [`LICENSE`](../LICENSE) | The Community Edition, the code in this repository, is under the MIT License | None needed | **Verified.** GitHub reports MIT for the repository |
 | **documentation** | [`docs/`](README.md) | A link. It says nothing about coverage. | None needed | **Verified.** Target exists |
 | **security: policy** | [`SECURITY.md`](../SECURITY.md) | A link to the policy. It does not say that the project was audited. | None needed | **Verified.** Target exists |
 
@@ -39,9 +40,12 @@ gh api repos/kauand3v/startIN/releases --jq length
 # Versions
 grep -n "python-version: \[" .github/workflows/ci.yml
 grep -n '"next"' frontend/package.json
+
+# License: what GitHub detects
+gh api repos/kauand3v/startIN --jq .license.spdx_id
 ```
 
-The five static badges are files in [`assets/badges/`](../assets/badges), so they have no address that can go down and call no third party. `test_docs.py` checks the address of the CI badge in the English README on every CI run.
+The six static badges are files in [`assets/badges/`](../assets/badges), so they have no address that can go down and call no third party. `test_docs.py` checks the address of the CI badge in the English README on every CI run.
 
 The address of the CI badge was also opened in a browser on that date, and the image read *CI - passing*.
 
@@ -56,7 +60,6 @@ The address of the CI badge was also opened in a browser on that date, and the i
 
 | Badge | Why not | Add it when |
 |---|---|---|
-| Licence | The [`LICENSE`](../LICENSE) file is not on `main` yet, so GitHub detects none | GitHub shows MIT for the repository |
 | Latest release | There is none | The first tag exists |
 | Container image | `release.yml` is set up for GHCR and has never run. No image is published | An image can be pulled |
 | Test coverage | Coverage is not measured in CI | CI measures and publishes it |
