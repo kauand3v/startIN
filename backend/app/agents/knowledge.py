@@ -60,6 +60,9 @@ def knowledge_prompt(*, tools: bool = False) -> str:
 
 
 _NO_TENANT = "No document collection is available for this run, so no passages were searched."
+_NOT_ALLOWED = (
+    "This agent is not allowed to read the document collection, so no passages were searched."
+)
 _NO_PASSAGES = "The documents were searched and no relevant passage was found."
 
 
@@ -113,7 +116,7 @@ class KnowledgeAgent(LLMAgent):
 
         A passage that an input already cites keeps that input's label.
         """
-        if task.tenant_id is None:
+        if task.tenant_id is None or not task.may_read_documents:
             return []
         try:
             chunks = await self._retriever.retrieve(
@@ -135,6 +138,8 @@ class KnowledgeAgent(LLMAgent):
     def build_knowledge_request(self, task: AgentTask, sources: list[Citation]) -> ChatRequest:
         if task.tenant_id is None:
             context = _NO_TENANT
+        elif not task.may_read_documents:
+            context = _NOT_ALLOWED
         elif not sources:
             context = _NO_PASSAGES
         else:

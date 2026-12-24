@@ -12,6 +12,7 @@ TARGET_PACKAGES = [
     "app.knowledge",
     "app.memory",
     "app.tools",
+    "app.governance",
     "app.integrations",
     "app.security",
     "app.observability",

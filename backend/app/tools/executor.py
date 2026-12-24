@@ -6,11 +6,14 @@ For each call an agent makes, :class:`ToolExecutor`, in this order:
    else, including a registered tool the agent was not granted, is denied),
    and refuses a tool the run's tenant may not use: one that belongs to
    another tenant, or one the tenant permissions do not allow
-   (:mod:`app.security.tenants`);
+   (:mod:`app.security.tenants`). With an agent policy
+   (:mod:`app.governance`), it also refuses an agent that is suspended or may
+   not run, and a tool the agent's registration does not grant;
 2. checks the arguments are a JSON object that matches the tool's schema;
 3. asks the Guardian to check the arguments (credentials, blocked patterns),
-   so an agent cannot send a secret it saw to an external system;
-4. if the approval policy says so, stores an approval request and returns
+   so an agent cannot send a secret it saw to an external system, and the
+   agent policy whether the agent may use these arguments;
+4. if the approval policy or the agent policy says so, stores an approval request and returns
    ``pending_approval`` without running anything. In a run with images, or a
    later run of its conversation, the approval floor
    (:func:`~app.tools.registry.floor_requires_approval`) holds every call but
@@ -24,7 +27,12 @@ Every outcome is a :class:`~app.tools.base.ToolCallRecord`; nothing raises
 to the agent except cancellation. Calls are logged with tool, agent, run,
 status and latency, never with arguments or results. Each call is also a
 ``tool.call`` span in the run's trace, a ``tool.called`` audit event and a
-metric (Phase 5); none of them holds arguments or results.
+metric (Phase 5); none of them holds arguments or results. The audit event
+says which definition of the agent was in force and, for a call the agent
+policy refused, why (``denied_by``).
+
+A call that a human approved is checked again, policy included, before it
+runs: an agent suspended meanwhile, or a grant that expired, stops it.
 """
 
 from __future__ import annotations
@@ -54,6 +62,7 @@ from .base import (
     ToolError,
     model_name,
 )
+from .policy import ALLOWED, AgentPolicy, PolicyDecision
 from .provenance import ImageProvenance, current_image_provenance, involves_images
 from .registry import (
     ApprovalPolicy,
@@ -137,6 +146,7 @@ class ToolExecutor:
         audit: AuditLog | None = None,
         metrics: ToolCallObserver | None = None,
         tenant_permissions: TenantPermissions | None = None,
+        agent_policy: AgentPolicy | None = None,
     ):
         permissions.validate(registry)
         policy = policy or ApprovalPolicy()
@@ -150,6 +160,7 @@ class ToolExecutor:
         self.audit = audit
         self.metrics = metrics
         self.tenant_permissions = tenant_permissions
+        self.agent_policy = agent_policy
         if approvals is not None:
             approvals.bind(self.run_approved)
 
@@ -174,12 +185,25 @@ class ToolExecutor:
         permissions = self.tenant_permissions
         return permissions is None or permissions.allows_tool(tenant_id, tool.name)
 
-    def requires_approval(self, tool: Tool, provenance: ImageProvenance | None) -> bool:
+    def agent_decision(self, agent: str, tool: Tool, tenant_id: str | None) -> PolicyDecision:
+        """What the agent policy says of ``agent`` using ``tool`` (grants of the
+        tools file aside), whatever the arguments."""
+        policy = self.agent_policy
+        return ALLOWED if policy is None else policy.check_tool(agent, tool, tenant_id)
+
+    def requires_approval(
+        self,
+        tool: Tool,
+        provenance: ImageProvenance | None,
+        decision: PolicyDecision = ALLOWED,
+    ) -> bool:
         """Whether a call of ``tool`` is held for a human: the approval policy,
-        and the floor of runs that involve images (``None``: not known, so the
-        floor applies)."""
-        return self.policy.requires_approval(tool) or (
-            involves_images(provenance) and floor_requires_approval(tool)
+        the agent policy's ``decision``, or the floor of runs that involve
+        images (``None``: not known, so the floor applies). Each can only add."""
+        return (
+            self.policy.requires_approval(tool)
+            or decision.requires_approval
+            or (involves_images(provenance) and floor_requires_approval(tool))
         )
 
     async def call(self, call: ToolCall, context: ToolContext) -> ToolCallRecord:
@@ -193,17 +217,21 @@ class ToolExecutor:
                 record = _denied(call.name, f"tool {call.name!r} is not available to this agent")
             elif not self.serves(tool, context.tenant_id):
                 record = _denied(tool.name, f"tool {tool.name!r} is not available for this tenant")
+            elif not (
+                decision := self.agent_decision(context.agent, tool, context.tenant_id)
+            ).allowed:
+                record = _denied_by_policy(tool.name, decision)
             elif call.invalid_arguments is not None:
                 record = _denied(tool.name, "arguments are not a JSON object")
             else:
-                record = self._precheck(tool, call.arguments, context)
+                record, decision = self._precheck(tool, call.arguments, context)
                 if record is None:
                     provenance = current_image_provenance()
                     if provenance is None:
                         record = _denied(
                             tool.name, "not run: cannot tell whether the run involves images"
                         )
-                    elif self.requires_approval(tool, provenance):
+                    elif self.requires_approval(tool, provenance, decision):
                         record = await self._hold(tool, call.arguments, context, provenance)
                     else:
                         record = await self._invoke(tool, call.arguments, context)
@@ -231,19 +259,22 @@ class ToolExecutor:
             elif not self.serves(tool, approval.tenant_id):
                 record = _denied(tool.name, f"tool {tool.name!r} is not available for this tenant")
             else:
-                record = self._precheck(tool, approval.arguments, context) or await self._invoke(
-                    tool, approval.arguments, context
-                )
+                refused, _ = self._precheck(tool, approval.arguments, context)
+                record = refused or await self._invoke(tool, approval.arguments, context)
         record.approval_id = approval.id
         self._log(record, context, started, actor=approval.decided_by or "unknown")
         return record
 
     def _precheck(
         self, tool: Tool, arguments: dict[str, Any], context: ToolContext
-    ) -> ToolCallRecord | None:
-        """A denial record if the arguments are invalid or blocked, else ``None``."""
+    ) -> tuple[ToolCallRecord | None, PolicyDecision]:
+        """A denial record if the arguments are invalid, blocked or not allowed
+        to the agent, else ``None``; and what the agent policy decided."""
         if problems := argument_errors(tool.input_schema, arguments):
-            return _denied(tool.name, "invalid arguments: " + "; ".join(problems), arguments)
+            return (
+                _denied(tool.name, "invalid arguments: " + "; ".join(problems), arguments),
+                ALLOWED,
+            )
         if self.guard is not None:
             text = json.dumps(arguments, ensure_ascii=False)
             findings = self.guard.check_tool_data(
@@ -254,8 +285,13 @@ class ToolExecutor:
                     tool.name, "blocked by guardian: " + "; ".join(f.detail for f in findings)
                 )
                 record.arguments_withheld = True
-                return record
-        return None
+                return record, ALLOWED
+        if self.agent_policy is None:
+            return None, ALLOWED
+        decision = self.agent_policy.check_call(context.agent, tool, arguments, context.tenant_id)
+        if not decision.allowed:
+            return _denied_by_policy(tool.name, decision, arguments), decision
+        return None, decision
 
     async def _hold(
         self,
@@ -268,7 +304,13 @@ class ToolExecutor:
             return _denied(
                 tool.name, "this tool needs human approval, but approvals are not configured"
             )
-        approval = await self.approvals.request(tool, arguments, context, provenance=provenance)
+        approval = await self.approvals.request(
+            tool,
+            arguments,
+            context,
+            provenance=provenance,
+            identity=self.agent_policy.identity(context.agent) if self.agent_policy else None,
+        )
         return ToolCallRecord(
             tool=tool.name,
             arguments=arguments,
@@ -340,6 +382,12 @@ class ToolExecutor:
             except Exception:
                 logger.exception("tool metrics failed")
         if self.audit is not None:
+            identity = self.agent_policy.identity(context.agent) if self.agent_policy else None
+            policy_details: dict[str, object] = {}
+            if identity is not None:
+                policy_details["agent_revision"] = identity.revision
+            if record.denied_by is not None:
+                policy_details["denied_by"] = record.denied_by
             self.audit.record(
                 "tool.called",
                 actor=actor,
@@ -353,6 +401,7 @@ class ToolExecutor:
                     "run_id": context.run_id,
                     "task_id": context.task_id,
                     "approval_id": record.approval_id,
+                    **policy_details,
                 },
             )
 
@@ -365,6 +414,14 @@ def _denied(tool: str, error: str, arguments: dict[str, Any] | None = None) -> T
         error=error,
         finished_at=_now(),
     )
+
+
+def _denied_by_policy(
+    tool: str, decision: PolicyDecision, arguments: dict[str, Any] | None = None
+) -> ToolCallRecord:
+    record = _denied(tool, f"refused by the agent policy: {decision.reason}", arguments)
+    record.denied_by = decision.code
+    return record
 
 
 class AgentToolbox:
@@ -380,8 +437,22 @@ class AgentToolbox:
         return self.executor.limits.max_calls_per_task
 
     def tools_for(self, tenant_id: str | None) -> list[Tool]:
-        """The agent's tools that runs of ``tenant_id`` may use."""
-        return [tool for tool in self.tools if self.executor.serves(tool, tenant_id)]
+        """The agent's tools that runs of ``tenant_id`` may use, now."""
+        return [
+            tool
+            for tool in self.tools
+            if self.executor.serves(tool, tenant_id)
+            and self.executor.agent_decision(self.agent, tool, tenant_id).allowed
+        ]
+
+    def _held(self, tool: Tool, tenant_id: str | None) -> bool:
+        """Whether calls of ``tool`` wait for a human, as far as can be said
+        before seeing their arguments."""
+        return self.executor.requires_approval(
+            tool,
+            current_image_provenance(),
+            self.executor.agent_decision(self.agent, tool, tenant_id),
+        )
 
     def definitions(self, tenant_id: str | None = None) -> list[ToolDefinition]:
         """Tool definitions for the model, with whether a call needs approval.
@@ -389,10 +460,9 @@ class AgentToolbox:
         Only the tools runs of ``tenant_id`` may use (see :meth:`tools_for`).
         """
         definitions = []
-        provenance = current_image_provenance()
         for tool in self.tools_for(tenant_id):
             description = tool.description.strip()
-            if self.executor.requires_approval(tool, provenance):
+            if self._held(tool, tenant_id):
                 description += " (Needs human approval: the call is held, not run.)"
             definitions.append(
                 ToolDefinition(
@@ -403,22 +473,20 @@ class AgentToolbox:
             )
         return definitions
 
-    def summary(self, tools: list[Tool] | None = None) -> str:
+    def summary(self, tools: list[Tool] | None = None, tenant_id: str | None = None) -> str:
         """One line for the planner: which tools this agent can use.
 
-        ``tools`` narrows the list (e.g. to :meth:`tools_for` a tenant).
+        ``tools`` narrows the list (e.g. to :meth:`tools_for` ``tenant_id``).
         """
         tools = self.tools if tools is None else tools
         if not tools:
             return "No tools."
         parts = []
-        provenance = current_image_provenance()
         for tool in tools:
             description = " ".join(tool.description.split())
             if len(description) > _DESCRIPTION_FOR_PLANNER:
                 description = description[: _DESCRIPTION_FOR_PLANNER - 3] + "..."
-            held = self.executor.requires_approval(tool, provenance)
-            note = ", needs approval" if held else ""
+            note = ", needs approval" if self._held(tool, tenant_id) else ""
             parts.append(f"{tool.name} ({tool.access.value}{note}: {description})")
         return "Tools: " + "; ".join(parts) + "."
 

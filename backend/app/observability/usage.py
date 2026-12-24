@@ -5,8 +5,8 @@ router) and every embedding batch (from the embedder), prices it with the
 operator's price table (:mod:`app.core.llm.pricing`) and records it:
 
 - in the usage ledger (SQLite table ``llm_usage``, or memory), with the
-  tenant, run and task the call was made for, so ``GET /api/v1/usage`` can
-  report a tenant's tokens and cost by model, day or run;
+  tenant, run, task and agent the call was made for, so ``GET /api/v1/usage``
+  can report a tenant's tokens and cost by model, day, run or agent;
 - on the run's :class:`RunCost`, so every run shows what it cost;
 - in the ``koreai_llm_cost_total`` metric.
 
@@ -38,7 +38,7 @@ from app.core.db import SQLiteDatabase
 logger = logging.getLogger(__name__)
 
 UsageKind = Literal["chat", "embedding"]
-GroupBy = Literal["model", "day", "run"]
+GroupBy = Literal["model", "day", "run", "agent"]
 
 
 def _now() -> datetime:
@@ -82,6 +82,8 @@ class UsageScope:
     tenant_id: str | None = None
     run_id: str | None = None
     task_id: str | None = None
+    #: The agent working, or ``planner`` or ``reviewer``.
+    agent: str | None = None
     cost: RunCost | None = None
 
 
@@ -112,6 +114,9 @@ class UsageRecord(BaseModel):
     tenant_id: str | None = None
     run_id: str | None = None
     task_id: str | None = None
+    #: ``None``: not made by an agent (e.g. a document upload), or recorded
+    #: before agents were.
+    agent: str | None = None
     kind: UsageKind
     provider: str
     model: str
@@ -148,6 +153,8 @@ def _group_key(record: UsageRecord, group_by: GroupBy) -> str:
         return f"{record.provider}/{record.model}"
     if group_by == "day":
         return record.at.date().isoformat()
+    if group_by == "agent":
+        return record.agent or "-"
     return record.run_id or "-"
 
 
@@ -227,7 +234,8 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     model TEXT NOT NULL,
     prompt_tokens INTEGER NOT NULL,
     completion_tokens INTEGER NOT NULL,
-    cost REAL
+    cost REAL,
+    agent TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_llm_usage_tenant_at ON llm_usage (tenant_id, at);
 """
@@ -237,11 +245,15 @@ class SQLiteUsageStore:
     def __init__(self, db: SQLiteDatabase):
         self._db = db
         db.executescript(_SCHEMA)
+        # Ledgers created before calls were attributed to agents.
+        if not any(row["name"] == "agent" for row in db.query("PRAGMA table_info(llm_usage)")):
+            db.execute("ALTER TABLE llm_usage ADD COLUMN agent TEXT")
 
     def add(self, record: UsageRecord) -> None:
         self._db.execute(
             "INSERT INTO llm_usage (id, at, tenant_id, run_id, task_id, kind, provider, model, "
-            "prompt_tokens, completion_tokens, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "prompt_tokens, completion_tokens, cost, agent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 record.id,
                 record.at.astimezone(UTC).isoformat(),
@@ -254,6 +266,7 @@ class SQLiteUsageStore:
                 record.prompt_tokens,
                 record.completion_tokens,
                 record.cost,
+                record.agent,
             ),
         )
 
@@ -285,6 +298,7 @@ def _load(row: sqlite3.Row) -> UsageRecord:
         tenant_id=row["tenant_id"],
         run_id=row["run_id"],
         task_id=row["task_id"],
+        agent=row["agent"],
         kind=row["kind"],
         provider=row["provider"],
         model=row["model"],
@@ -334,6 +348,7 @@ class UsageMeter:
             tenant_id=scope.tenant_id,
             run_id=scope.run_id,
             task_id=scope.task_id,
+            agent=scope.agent,
             kind=kind,
             provider=provider,
             model=model,

@@ -85,6 +85,10 @@ def _now() -> datetime:
 class TaskState(BaseModel):
     id: str
     agent: str
+    #: Which definition of the agent did the task (``None``: no agent
+    #: registry, or the task did not start). See :mod:`app.governance`.
+    agent_version: str | None = None
+    agent_revision: str | None = None
     instruction: str
     depends_on: list[str] = Field(default_factory=list)
     status: TaskStatus = TaskStatus.PENDING

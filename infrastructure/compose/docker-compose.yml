@@ -86,6 +86,9 @@ services:
       AGENT_TASK_RETRIES: ${AGENT_TASK_RETRIES:-}
       AGENT_TASK_RETRY_BACKOFF_SECONDS: ${AGENT_TASK_RETRY_BACKOFF_SECONDS:-}
       TENANT_PERMISSIONS_PATH: ${TENANT_PERMISSIONS_PATH:-}
+      # Agent registry: identity, permissions and expiry of each agent. Empty:
+      # no registry (agents can still be suspended). See docs/agent-governance.md.
+      AGENT_REGISTRY_PATH: ${AGENT_REGISTRY_PATH:-}
       LLM_PRICES: ${LLM_PRICES:-}
       LLM_PRICE_CURRENCY: ${LLM_PRICE_CURRENCY:-}
       METRICS_ENABLED: ${METRICS_ENABLED:-false}

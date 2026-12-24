@@ -80,12 +80,16 @@ class LLMAgent(Agent):
         self._temperature = temperature
         self._max_tokens = max_tokens
 
+    @property
+    def role(self) -> str:
+        return self._planner_description or self.description
+
     def describe_for(self, tenant_id: str | None) -> str:
         """The description the planner gets for a run of ``tenant_id``."""
         if self.toolbox is None or self._planner_description is None:
             return self.description
         tools = self.toolbox.tools_for(tenant_id)
-        return f"{self._planner_description} {self.toolbox.summary(tools)}"
+        return f"{self._planner_description} {self.toolbox.summary(tools, tenant_id)}"
 
     def image_models(self) -> list[str]:
         """The models of the agent's chain that can see images (none when its

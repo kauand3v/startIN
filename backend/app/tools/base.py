@@ -164,6 +164,9 @@ class ToolCallRecord(BaseModel):
     #: True when the tool ran but the Guardian kept its result from the model.
     result_withheld: bool = False
     error: str | None = None
+    #: Set when the agent policy refused the call: the code of the refusal
+    #: (see :data:`app.governance.DENIAL_CODES`).
+    denied_by: str | None = None
     approval_id: str | None = None
     started_at: datetime = Field(default_factory=_now)
     finished_at: datetime | None = None

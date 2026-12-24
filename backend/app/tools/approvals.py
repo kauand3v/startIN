@@ -8,7 +8,8 @@ is told that the action awaits approval, and the run carries on. A human
 then approves or rejects it (``/api/v1/approvals`` or Slack buttons):
 
 - **approve**: the tool runs with exactly the stored arguments, after the
-  permission, schema and Guardian checks are made again; the approval ends
+  permission, agent policy, schema and Guardian checks are made again; the
+  approval ends
   ``executed`` (with the result) or ``failed`` (with the error);
 - **reject**: nothing runs; the approval ends ``rejected``;
 - nobody decides within ``TOOL_APPROVAL_TTL_SECONDS``: it ends ``expired``.
@@ -48,6 +49,7 @@ from app.core.db import SQLiteDatabase
 from app.security.audit import AuditLog, AuditOutcome
 
 from .base import Tool, ToolAccess, ToolCallRecord, ToolCallStatus, ToolContext
+from .policy import AgentIdentity
 from .provenance import TEXT_ONLY, ImageProvenance
 
 logger = logging.getLogger(__name__)
@@ -83,6 +85,13 @@ class Approval(BaseModel):
     access: ToolAccess
     arguments: dict[str, Any]
     agent: str
+    agent_version: str | None = Field(
+        default=None,
+        description="Version of the agent that asked, as registered then. Null: no registry.",
+    )
+    agent_revision: str | None = Field(
+        default=None, description="Fingerprint of the agent's definition when it asked."
+    )
     tenant_id: str | None = None
     run_id: str | None = None
     task_id: str | None = None
@@ -364,15 +373,19 @@ class ApprovalService:
         context: ToolContext,
         *,
         provenance: ImageProvenance = TEXT_ONLY,
+        identity: AgentIdentity | None = None,
     ) -> Approval:
         """Store a pending approval for ``tool`` with ``arguments`` and announce
-        it, with whether images are involved (``provenance``)."""
+        it, with whether images are involved (``provenance``) and which
+        definition of the agent asked (``identity``)."""
         now = self._clock()
         approval = Approval(
             tool=tool.name,
             access=tool.access,
             arguments=arguments,
             agent=context.agent,
+            agent_version=identity.version if identity else None,
+            agent_revision=identity.revision if identity else None,
             tenant_id=context.tenant_id,
             run_id=context.run_id,
             task_id=context.task_id,

@@ -72,6 +72,9 @@ class AgentTask(BaseModel):
     inputs: list[TaskInput] = Field(default_factory=list)
     #: Tenant whose documents the agent may search; ``None``: no documents.
     tenant_id: str | None = None
+    #: Whether the agent may be given passages of those documents (the
+    #: ``documents`` data scope of its registration, :mod:`app.governance`).
+    may_read_documents: bool = True
     #: Earlier messages of the conversation, oldest first (conversation memory).
     history: list[HistoryMessage] = Field(default_factory=list)
     #: Run the task belongs to; recorded with tool calls and approval requests.
@@ -117,6 +120,11 @@ class Agent(ABC):
 
     name: str
     description: str
+
+    @property
+    def role(self) -> str:
+        """What the agent does, without the tools it was granted."""
+        return self.description
 
     @abstractmethod
     async def run(self, task: AgentTask) -> AgentResult:

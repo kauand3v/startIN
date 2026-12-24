@@ -67,6 +67,16 @@ Security and observability (Phase 5):
   use: the planner sees only those (with only the tools the tenant may use),
   and a run that names another agent fails at planning.
 
+Agent governance (:mod:`app.governance`), with ``governance``: an agent that
+is suspended, or that the agent registry does not allow to run, is not
+offered to the planner and is refused when a run names it. It is checked
+again before each task and retry, and when the agent is done: a suspension
+stops the work of runs in progress, and what the agent returned after it is
+not used. A model or tool call already sent is not interrupted. Each task
+records which definition of its agent did it (``agent_version``,
+``agent_revision``), and an agent is only given the documents, conversation
+messages and images its registration includes.
+
 Failure recovery and execution controls (Phase 5):
 
 - **Task retries.** A task that failed because the model providers were
@@ -133,6 +143,7 @@ from app.agents.guardian import describe as describe_findings
 from app.core.lifecycle import ShuttingDownError
 from app.core.llm import ImageInput, Usage, image_gate, is_transient
 from app.core.tenancy import validate_tenant_id
+from app.governance import AgentGovernance, DataScope
 from app.knowledge.citations import Citation, CitationRegistry
 from app.observability.metrics import Metrics
 from app.observability.tracing import Trace, span, use_trace
@@ -217,8 +228,11 @@ class Orchestrator:
         tenant_permissions: TenantPermissions | None = None,
         usage_meter: UsageMeter | None = None,
         images: ImageLoader | None = None,
+        governance: AgentGovernance | None = None,
     ):
         self.agents = agents
+        #: Which agents may work, and with what data; ``None``: no limits here.
+        self.governance = governance
         #: Reads the images of runs given attachments (Phase 7.2b); ``None``:
         #: runs cannot be given images.
         self.images = images
@@ -318,8 +332,15 @@ class Orchestrator:
         return run
 
     def image_agents(self, tenant_id: str | None) -> list[str]:
-        """The agents ``tenant_id``'s runs may use that can see images."""
-        return [name for name in self.agents_for(tenant_id) if self.agents.get(name).sees_images()]
+        """The agents ``tenant_id``'s runs may use that can see images, and may."""
+        return [
+            name
+            for name in self.agents_for(tenant_id)
+            if self.agents.get(name).sees_images() and self._allows_data(name, DataScope.IMAGES)
+        ]
+
+    def _allows_data(self, agent: str, scope: DataScope) -> bool:
+        return self.governance is None or self.governance.allows_data(agent, scope)
 
     def image_destinations(self) -> list[str]:
         """Every model any agent may send a run's images to, in order: what
@@ -349,7 +370,8 @@ class Orchestrator:
         ``tenant_id`` (with ``agent`` only, or planned) can be given
         ``attachments``: image input must be on, the run needs a tenant, and
         the agent, or for a planned run at least one agent the tenant may use,
-        must be able to see images (``model_lacks_vision``)."""
+        must be able to see images (``model_lacks_vision``) and be registered
+        for them (``agent_data_scope``)."""
         if not attachments:
             return
         if self.images is None:
@@ -362,6 +384,17 @@ class Orchestrator:
                 "a run with images needs a tenant", code="attachments_need_tenant"
             )
         seeing = self.image_agents(tenant_id)
+        if (agent is None and not seeing) or (agent is not None and agent not in seeing):
+            candidates = self.agents_for(tenant_id)
+            if agent is not None:
+                candidates = [name for name in candidates if name == agent]
+            if any(self.agents.get(name).sees_images() for name in candidates):
+                who = f"agent {agent!r}" if agent else "the agents that can see images"
+                raise ImageInputError(
+                    f"{who} may not be given images: the agent registry does not include them "
+                    "in the data scope",
+                    code="agent_data_scope",
+                )
         if agent is not None and agent not in seeing:
             raise ImageInputError(
                 f"agent {agent!r} cannot see images: none of its models accepts them "
@@ -641,8 +674,42 @@ class Orchestrator:
         return sorted({*self.agents.names(), PLANNER_ROUTE, REVIEWER_ROUTE})
 
     def agents_for(self, tenant_id: str | None) -> list[str]:
-        """The agents runs of ``tenant_id`` may use."""
-        return allowed_agents(self.tenant_permissions, tenant_id, self.agents.names())
+        """The agents runs of ``tenant_id`` may use, now."""
+        names = allowed_agents(self.tenant_permissions, tenant_id, self.agents.names())
+        if self.governance is None:
+            return names
+        return [n for n in names if self.governance.check_agent(n, tenant_id).allowed]
+
+    def refuse_agent(
+        self,
+        agent: str,
+        tenant_id: str | None,
+        *,
+        actor: str,
+        run_id: str | None = None,
+        task_id: str | None = None,
+    ) -> str | None:
+        """Why a run of ``tenant_id`` that names ``agent`` may not use it, or
+        ``None`` when it may. A refusal by the agent policy is audited."""
+        if not allowed_agents(self.tenant_permissions, tenant_id, [agent]):
+            return f"agent {agent!r} is not available for this tenant"
+        if self.governance is None:
+            return None
+        decision = self.governance.check_agent(agent, tenant_id)
+        if decision.allowed:
+            return None
+        self.governance.record_denied(
+            agent, decision, actor=actor, tenant_id=tenant_id, run_id=run_id, task_id=task_id
+        )
+        return f"agent {agent!r} {decision.reason}"
+
+    def _unavailable(self, run: Run, agent: str) -> str:
+        """Why ``run`` cannot use ``agent``, which is not among its agents."""
+        refused = self.refuse_agent(
+            agent, run.tenant_id, actor=run.created_by or "system", run_id=run.id
+        )
+        with_images = " with images" if run.attachments else ""
+        return refused or f"agent {agent!r} is not available for this tenant{with_images}"
 
     @property
     def active_runs(self) -> int:
@@ -895,10 +962,7 @@ class Orchestrator:
             try:
                 for task in plan.tasks:
                     if task.agent in self.agents and task.agent not in allowed:
-                        raise PlanValidationError(
-                            f"agent {task.agent!r} is not available for this tenant"
-                            + (" with images" if run.attachments else "")
-                        )
+                        raise PlanValidationError(self._unavailable(run, task.agent))
                 plan.validate_for(allowed, max_tasks=len(plan.tasks))
             except PlanValidationError as exc:
                 plan_span.fail(str(exc))
@@ -932,7 +996,7 @@ class Orchestrator:
             run.complete(output)
         else:
             run.start_review()
-            with span("review") as review_span:
+            with use_usage_scope(agent=REVIEWER_ROUTE), span("review") as review_span:
                 try:
                     run.review = await self.reviewer.review(
                         for_reviewer(
@@ -980,20 +1044,19 @@ class Orchestrator:
         with_images = " with images" if run.attachments else ""
         if agent is not None:
             if agent in self.agents and agent not in allowed:
-                raise PlanValidationError(
-                    f"agent {agent!r} is not available for this tenant{with_images}"
-                )
+                raise PlanValidationError(self._unavailable(run, agent))
             plan = Plan.single(agent, run.objective)
             plan.validate_for(allowed, max_tasks=self.settings.max_plan_tasks)
             return plan
         if not allowed:
             raise PlanValidationError(f"no agents are available for this tenant{with_images}")
-        plan, run.planning_usage = await self.planner.plan(
-            for_planner(run.objective, run.attachments),
-            self.agents.describe(allowed, tenant_id=run.tenant_id),
-            max_tasks=self.settings.max_plan_tasks,
-            history=history,
-        )
+        with use_usage_scope(agent=PLANNER_ROUTE):
+            plan, run.planning_usage = await self.planner.plan(
+                for_planner(run.objective, run.attachments),
+                self.agents.describe(allowed, tenant_id=run.tenant_id),
+                max_tasks=self.settings.max_plan_tasks,
+                history=history,
+            )
         return plan
 
     async def _execute(
@@ -1068,7 +1131,8 @@ class Orchestrator:
             instruction=state.instruction,
             inputs=inputs,
             tenant_id=run.tenant_id,
-            history=history,
+            may_read_documents=self._allows_data(state.agent, DataScope.DOCUMENTS),
+            history=history if self._allows_data(state.agent, DataScope.CONVERSATION) else [],
             run_id=run.id,
             images=images,
         )
@@ -1076,15 +1140,25 @@ class Orchestrator:
         # part of the task (and visible while it runs) whatever its outcome.
         # Retries reuse the same task, so the list keeps every attempt's calls.
         state.tool_calls = task.tool_calls
+        identity = self.governance.identity(state.agent) if self.governance else None
+        if identity is not None:
+            state.agent_version, state.agent_revision = identity.version, identity.revision
         state.start()
         logger.info("task started run_id=%s task=%s agent=%s", run.id, state.id, state.agent)
         timeout = self.settings.task_timeout_seconds
         with (
-            use_usage_scope(task_id=state.id),
-            span("task", task_id=state.id, agent=state.agent) as task_span,
+            use_usage_scope(task_id=state.id, agent=state.agent),
+            span(
+                "task",
+                task_id=state.id,
+                agent=state.agent,
+                agent_revision=state.agent_revision,
+            ) as task_span,
         ):
             spent = Usage()  # tokens of the attempts that failed
             while True:
+                if self._stopped_by_policy(run, state, spent):
+                    break
                 if images and not self._may_send_images(run):
                     # Consent was withdrawn while the run was in progress.
                     state.fail(f"images not sent: {_NO_CONSENT}", usage=spent)
@@ -1103,7 +1177,9 @@ class Orchestrator:
                     logger.exception("task crashed run_id=%s task=%s", run.id, state.id)
                     state.fail(f"unexpected error: {type(exc).__name__}: {exc}", usage=spent)
                 else:
-                    self._finish_task(run, state, result, inputs, citations, spent)
+                    # Suspended, or expired, while it worked: its result is not used.
+                    if not self._stopped_by_policy(run, state, spent + result.usage):
+                        self._finish_task(run, state, result, inputs, citations, spent)
                 if error is None:
                     break
                 spent += error.usage
@@ -1133,6 +1209,20 @@ class Orchestrator:
             state.status,
             state.latency_ms or 0,
         )
+
+    def _stopped_by_policy(self, run: Run, state: TaskState, usage: Usage) -> bool:
+        """Fail the task if its agent may not work, now. ``usage``: spent so far."""
+        refused = self.refuse_agent(
+            state.agent,
+            run.tenant_id,
+            actor=run.created_by or "system",
+            run_id=run.id,
+            task_id=state.id,
+        )
+        if refused is None:
+            return False
+        state.fail(f"stopped by the agent policy: {refused}", usage=usage)
+        return True
 
     def _should_retry(self, run: Run, state: TaskState, error: AgentError, spent: Usage) -> bool:
         """Whether a failed attempt is worth another one (AGENT_TASK_RETRIES).
@@ -1223,6 +1313,7 @@ def build_orchestrator(
     metrics: Metrics | None = None,
     tenant_permissions: TenantPermissions | None = None,
     usage_meter: UsageMeter | None = None,
+    governance: AgentGovernance | None = None,
 ) -> Orchestrator:
     """An orchestrator with the built-in agents on ``client``.
 
@@ -1235,7 +1326,9 @@ def build_orchestrator(
     replaces the one built from ``guardian_policy`` (pass the same instance
     the tool executor uses). ``audit`` and ``metrics`` record runs (Phase 5);
     ``tenant_permissions`` limits the agents each tenant's runs may use;
-    ``usage_meter`` records the tokens and cost of every run.
+    ``usage_meter`` records the tokens and cost of every run; ``governance``
+    says which agents may work and with what data (pass the same instance to
+    the tool executor).
 
     Model routes (Phase 6): when ``client`` can route (a
     :class:`~app.core.llm.ModelRouter`, which has ``for_route``), each agent,
@@ -1268,4 +1361,5 @@ def build_orchestrator(
         metrics=metrics,
         tenant_permissions=tenant_permissions,
         usage_meter=usage_meter,
+        governance=governance,
     )

@@ -142,10 +142,10 @@ async def start_run(
             422,
             f"unknown agent {body.agent!r} (available: {available})",
         )
-    if body.agent is not None and body.agent not in orchestrator.agents_for(tenant_id):
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, f"agent {body.agent!r} is not available for this tenant"
-        )
+    if body.agent is not None and (
+        refused := orchestrator.refuse_agent(body.agent, tenant_id, actor=principal.id)
+    ):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, refused)
     attachments = (
         resolve_attachments(
             request,

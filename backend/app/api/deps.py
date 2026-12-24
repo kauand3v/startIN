@@ -23,6 +23,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.tenancy import TENANT_ID_PATTERN
+from app.governance import AgentGovernance
 from app.knowledge import KnowledgeService
 from app.memory import ConversationStore
 from app.observability.metrics import Metrics
@@ -174,6 +175,10 @@ OptionalTenantId = Annotated[str | None, Depends(optional_tenant)]
 
 def get_orchestrator(request: Request) -> Orchestrator:
     return request.app.state.orchestrator
+
+
+def get_governance(request: Request) -> AgentGovernance | None:
+    return getattr(request.app.state, "governance", None)
 
 
 def get_knowledge(request: Request) -> KnowledgeService:

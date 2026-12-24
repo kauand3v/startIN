@@ -104,13 +104,13 @@ error.
 | `APP_NAME` | Title in OpenAPI docs | `KoreAI` |
 | `SERVICE_NAME` | `service` field of `/health` | `koreai-backend` |
 | `SHUTDOWN_GRACE_SECONDS` | Time given to in-flight runs and ingestion on shutdown | `20` |
-| `SQLITE_PATH` | SQLite file (documents, conversations, runs, keys, audit, approvals, usage) | `data/koreai.db` |
+| `SQLITE_PATH` | SQLite file (documents, conversations, runs, keys, audit, approvals, usage, agent suspensions and definitions) | `data/koreai.db` |
 
 ### Feature switches (all off by default)
 
 | Variable | Mounts |
 |---|---|
-| `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
+| `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/agents`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
 | `MEMORY_ENABLED=true` | `/api/v1/conversations` (needs runs API) |
 | `KNOWLEDGE_ENABLED=true` | `/api/v1/knowledge/*` (needs runs API, Qdrant, an embedding model) |
 | `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals` (needs runs API, tools file) |
@@ -128,6 +128,7 @@ error.
 | `AUTH_MODE` | `shared_key` (dev; refused in production) or `api_keys` (per-tenant keys with roles) | `shared_key` |
 | `RUNS_API_KEY` | Shared `X-API-Key`, ≥32 chars (only `shared_key`) | none |
 | `TENANT_PERMISSIONS_PATH` | JSON file: per-tenant agent/tool/modality narrowing | none (all allowed) |
+| `AGENT_REGISTRY_PATH` | JSON file: identity, permissions and expiry of each agent (see [Agent governance](#agent-governance-appgovernance)) | none (no registry) |
 | `SLACK_TENANT_ID` | Tenant the Slack workspace belongs to | none |
 
 ### Models
@@ -298,8 +299,9 @@ Every request names a tenant in `X-Tenant-ID` (1–64 chars: letters, digits,
   `conversation_id`, last `MEMORY_HISTORY_MESSAGES` messages are given to
   Planner and agents (within `MEMORY_HISTORY_MAX_CHARS`, labels removed).
 - **Task memory** — every run persisted to SQLite on start/finish; survives
-  restarts; a run active when the process stopped is marked failed and can
-  be resumed.
+  restarts; a run active when the process stopped is marked failed. It can
+  be resumed after a graceful shutdown, not after a crash (its plan is saved
+  when it ends).
 
 Known limits: PDF only (no OCR); PDF parsing runs in-process (not in the
 sandbox); no retention policy; Graph RAG and episodic memory not implemented;
@@ -316,9 +318,12 @@ what each agent needs.
 Agent granted tools runs a bounded loop: model requests calls, each goes
 through `ToolExecutor`, results go back to the model, bounded by
 `TOOL_MAX_CALLS_PER_TASK`. Executor:
-1. Resolves tool among those **granted to that agent** (deny by default).
+1. Resolves tool among those **granted to that agent** (deny by default),
+   and asks the agent policy: agent suspended or expired, tool not in its
+   registration, above its risk, or grant expired.
 2. Validates arguments against the tool's JSON Schema.
-3. Guardian checks arguments (credential/pattern).
+3. Guardian checks arguments (credential/pattern), then the agent policy
+   checks their values against the ones the agent registry allows.
 4. If the call needs approval, stores an approval request and tells the
    model `pending_approval` without running it. When images are involved,
    that is every call but a low-risk read (see "Tool risk" below).
@@ -399,7 +404,9 @@ Everything below is on whenever the runs API is on, except API keys
   Can expire and be revoked. Tenant comes from the key; `X-Tenant-ID`
   naming another tenant returns `403`.
 
-Keys are managed with `python -m app.security keys create|list|revoke`.
+Keys are managed with `python -m app.security keys create|list|revoke`, and
+agent suspensions with `python -m app.security agents
+suspend|reinstate|list|revisions`.
 
 ### Roles (fixed four)
 
@@ -410,6 +417,22 @@ its permission; `tests/test_rbac_api.py` enforces that.
 
 Optional `TENANT_PERMISSIONS_PATH`: narrows agents, tools and modalities per
 tenant. Never widens. Backend refuses to start on invalid file.
+
+### Agent governance (`app/governance/`)
+
+Optional `AGENT_REGISTRY_PATH`: who each agent is (owner, organization,
+version, purpose) and what it may do (environments, data scope, `max_risk`,
+tool grants with argument limits, approvals and expiry). Agents outside the
+file do not run. It never widens the tools file or the tenant permissions, and
+never lifts an approval or a Guardian check. Backend refuses to start on an
+invalid file. Start from `agents.example.json`.
+
+Suspension works with or without the file: `POST /api/v1/agents/{name}/suspend`
+(`agents:manage`, admin) for the tenant, the CLI for one tenant or all. Checked
+before every task, retry and tool call, on approval of a held call, and before
+an agent's result is used. If suspensions cannot be read, no agent works.
+
+Full reference: [docs/agent-governance.md](../docs/agent-governance.md).
 
 ### Tenant isolation
 
@@ -430,13 +453,15 @@ each task). Each limit hit is logged, counted and audited
   `AGENT_TASK_RETRIES` + backoff.
 - **Cancel** — `POST /runs/{id}/cancel`. Audited. `409` once finished.
 - **Resume** — `POST /runs/{id}/resume`. Starts a new run reusing succeeded
-  tasks. Audited. `409` for completed/in-progress/no-plan runs.
+  tasks. Audited. `409` for completed/in-progress/no-plan runs. The other
+  tasks start over, **so a tool call one of them had made is made again**.
 
 ### Token and cost tracking
 
 Every model call is recorded (`llm_usage`) with tenant, run, task, provider,
 model, tokens and cost (from `LLM_PRICES`; no built-in prices). `GET
-/api/v1/usage?group_by=model|day|run` (`usage:read`) aggregates per tenant.
+/api/v1/usage?group_by=model|day|run|agent` (`usage:read`) aggregates per
+tenant.
 
 ### Audit log
 
@@ -444,7 +469,7 @@ Append-only, in SQLite (`audit_events`) and JSON lines on `koreai.audit`
 logger. Actions: `auth.failed`, `access.denied`, `run.created`,
 `run.cancelled`, `run.resumed`, `run.limit_exceeded`, `tool.called`,
 `approval.approved`, `approval.rejected`, `document.*`, `conversation.*`,
-`api_key.*`, `consent.*`, `media.*`, `audio.*`, `attachment.*`.
+`api_key.*`, `agent.*`, `consent.*`, `media.*`, `audio.*`, `attachment.*`.
 Each event: time, tenant, actor, outcome, target, request id, details.
 **Never** stores objectives, tool args/results, or document text.
 
@@ -506,7 +531,7 @@ never fails a request.
 `not_ready` (503, database failed), `starting`/`draining` (503). On SIGTERM:
 `/ready` returns `draining`, new runs refused `503`, in-flight runs and
 ingestion get `SHUTDOWN_GRACE_SECONDS` to finish; leftovers are cancelled
-and marked failed at next start (resumable).
+and marked failed at next start (resumable, unlike after a crash).
 
 ### Backups
 
@@ -556,6 +581,8 @@ shows error details.
 - **SQLite as the system of record.** Suitable for one writer process and
   moderate load. Postgres is in the dev Compose stack but not used.
 - **Polling, not streaming.** No `/stream`, no WebSocket.
+- **Resuming can repeat an action** of a task that failed after a tool call,
+  and a run interrupted by a crash cannot be resumed.
 - **Approvals do not resume runs.** The run finishes, telling the user the
   action awaits approval; approving executes the stored call once. The
   originating run does not continue.

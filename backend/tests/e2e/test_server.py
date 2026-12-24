@@ -18,7 +18,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -247,9 +248,9 @@ class Stack:
         raise AssertionError(f"run {run_id} stayed {run['status']}")
 
 
-@pytest.fixture(scope="module")
-def stack(tmp_path_factory) -> Iterator[Stack]:
-    tmp = tmp_path_factory.mktemp("e2e")
+@contextmanager
+def running_stack(tmp: Path, extra_env: Mapping[str, str] | None = None) -> Iterator[Stack]:
+    """The server, its fake model provider and its fake CRM, until the block ends."""
     db = tmp / "koreai.db"
     ollama, crm = FakeOllama(), FakeCRM()
     env = {
@@ -259,6 +260,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         "CRM_API_TOKEN": CRM_TOKEN,
         "LLM_PRICES": json.dumps({"ollama/*": {"input": 1.0, "output": 2.0}}),
         "AGENT_TASK_RETRY_BACKOFF_SECONDS": "0",
+        **(extra_env or {}),
     }
     keys = {
         role: create_key(db, "acme", f"{role}-user", role)
@@ -266,7 +268,10 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     }
     with pytest.MonkeyPatch.context() as mp:
         for name in list(os.environ):
-            if re.match(r"^(SLACK_|QDRANT_|BROWSER_|SANDBOX_|TENANT_PERMISSIONS_PATH$)", name):
+            if re.match(
+                r"^(SLACK_|QDRANT_|BROWSER_|SANDBOX_|TENANT_PERMISSIONS_PATH$|AGENT_REGISTRY_PATH$)",
+                name,
+            ):
                 mp.delenv(name)
         for name, value in env.items():
             mp.setenv(name, value)
@@ -301,6 +306,12 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
             stack.http.close()
             ollama.server.shutdown()
             crm.server.shutdown()
+
+
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory) -> Iterator[Stack]:
+    with running_stack(tmp_path_factory.mktemp("e2e")) as running:
+        yield running
 
 
 def test_the_server_is_healthy_and_requires_a_key(stack):
@@ -357,6 +368,12 @@ def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
         "approval.approved",
         "access.denied",
     } <= actions
+
+
+def test_usage_is_attributed_to_the_agents(stack):
+    stack.wait(stack.start("Summarise the pipeline")["id"])
+    usage = stack.call("GET", "/api/v1/usage", "admin", params={"group_by": "agent"}).json()
+    assert {"analyst", "planner", "reviewer"} <= {g["key"] for g in usage["groups"]}
 
 
 def test_a_provider_outage_is_retried(stack):

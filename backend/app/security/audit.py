@@ -27,7 +27,17 @@ Recorded actions:
 ``run.cancelled``          someone cancelled a run in progress
 ``run.resumed``            someone resumed a failed run as a new run
 ``tool.called``            an agent's tool call was run, refused or held for
-                           approval
+                           approval (details: the revision of the agent and,
+                           when the agent policy refused it, the code)
+``agent.registered``       the backend started with a new definition of an agent
+                           (agent registry; actor ``system``; details:
+                           version, revision, owner)
+``agent.suspended``        someone suspended an agent, for their tenant or, on
+                           the command line, for any or all of them
+``agent.reinstated``       someone lifted a suspension
+``agent.denied``           the agent policy kept an agent from working: at the
+                           start of a run, of a task, or when it was done
+                           (``outcome: denied``; details: the code)
 ``approval.approved``      someone approved a held tool call
 ``approval.rejected``      someone rejected a held tool call
 ``document.uploaded``      a document was uploaded

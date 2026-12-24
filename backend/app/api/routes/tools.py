@@ -7,7 +7,9 @@ authentication).
   need approval, their risk (in runs that involve images, every tool but a
   ``low_risk_read`` needs approval) and which agents may call them. A tenant sees only the tools
   and agents its runs may use (owned tools, tenant permissions); the shared
-  key without ``X-Tenant-ID`` sees the whole configuration.
+  key without ``X-Tenant-ID`` sees the whole configuration. What the agent
+  registry adds for one agent (approvals, limits on arguments) is in
+  ``GET /api/v1/agents``.
 - ``/api/v1/approvals``: approval requests made by agents' tool calls. List
   and read them, then approve (the tool runs with the stored arguments and
   the answer carries the outcome) or reject. Each says whether images are
@@ -92,7 +94,13 @@ async def list_tools(
     agents = set(orchestrator.agents_for(tenant_id))
     return [
         _info(
-            executor, tool, [a for a in executor.permissions.agents_for(tool.name) if a in agents]
+            executor,
+            tool,
+            [
+                a
+                for a in executor.permissions.agents_for(tool.name)
+                if a in agents and executor.agent_decision(a, tool, tenant_id).allowed
+            ],
         )
         for tool in executor.registry
         if executor.serves(tool, tenant_id)

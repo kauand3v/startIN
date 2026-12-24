@@ -21,5 +21,19 @@ Mounted read-only at `/config` in the backend container.
   cp backend/tenants.example.json infrastructure/compose/config/tenants.json
   ```
 
-See "Tools and integrations" and "Tenant permissions" in `backend/README.md`
-for the file formats.
+- `agents.json` (optional): the agent registry (owner, version, environments,
+  data scope, tool grants and expiry of each agent), read when
+  `AGENT_REGISTRY_PATH=/config/agents.json`. Start from the example, which fits
+  `tools.example.json`:
+
+  ```bash
+  cp backend/agents.example.json infrastructure/compose/config/agents.json
+  ```
+
+  With this file, an agent that is not in it cannot run. It is not committed and
+  holds no secrets: a file with something that looks like a credential is refused.
+
+The backend reads these files when it starts: restart it after a change.
+
+See "Tools and integrations" and "Tenant permissions" in `backend/README.md`,
+and `docs/agent-governance.md`, for the file formats.

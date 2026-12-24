@@ -8,7 +8,7 @@
 - :func:`floor_requires_approval`, :func:`use_image_provenance`: the calls
   that always need one in runs that involve images.
 - :class:`ToolExecutor`: the execution boundary every call goes through
-  (permission, schema, Guardian, approval, timeout, result size).
+  (permission, agent policy, schema, Guardian, approval, timeout, result size).
 - :class:`ApprovalService`: approval requests, decisions and their outcome,
   kept in SQLite (:class:`SQLiteApprovalStore`).
 - REST API tools and business application connectors (:mod:`app.tools.rest`),
@@ -44,6 +44,7 @@ from .base import (
 from .config import ToolsConfig, ToolsConfigError, ToolsSettings
 from .executor import AgentToolbox, ToolCallObserver, ToolExecutor, ToolGuard, ToolLimits
 from .factory import Tooling, build_tooling
+from .policy import AgentIdentity, AgentPolicy, PolicyDecision
 from .provenance import (
     TEXT_ONLY,
     ImageProvenance,
@@ -62,6 +63,8 @@ from .rest import RestAuth, RestConnector, RestConnectorConfig, RestOperation, R
 
 __all__ = [
     "TEXT_ONLY",
+    "AgentIdentity",
+    "AgentPolicy",
     "AgentToolbox",
     "Approval",
     "ApprovalConflictError",
@@ -73,6 +76,7 @@ __all__ = [
     "ApprovalStore",
     "ImageProvenance",
     "InMemoryApprovalStore",
+    "PolicyDecision",
     "ReadRisk",
     "RestAuth",
     "RestConnector",
