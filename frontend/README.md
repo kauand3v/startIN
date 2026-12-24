@@ -1,162 +1,139 @@
-# startIN — Control Center (frontend)
+# startIN Control Center
 
-> Next.js 14 · React 18 · TypeScript · TailwindCSS.
-> The Control Center is a companion app to the startIN backend.
-> Current scope: a status overview that reports backend health.
+The web interface of startIN: give an objective, follow the agents that work on it, decide what
+they may do outside, and read the result. Next.js 16, React 19, TypeScript, Tailwind CSS 3.
 
-**Naming note:** the product name is **startIN**. The npm package
-(`koreai-frontend`), the container image (`ghcr.io/kauand3v/koreai-frontend`) and
-the Slack app manifest still use `KoreAI`. This document does not rename them.
-The GitHub repository itself is now `kauand3v/startIN` (renamed from
-`kauand3v/KoreAI`).
-
-## At a glance
+The product is called **startIN**. The npm package and the container image still carry the earlier
+name, `koreai-frontend`.
 
 | | |
 |---|---|
-| **What it is** | The Control Center web app for startIN. Currently it shows the backend health status. |
-| **Scope (this phase)** | `/` overview (health poll) and `/api/health` server-side proxy. `/dashboard` is an earlier prototype, not wired to the backend. |
-| **Not in scope yet** | Runs, documents, approvals, usage, audit — all of those are planned (see top-level README, "Planned"). |
-| **Backend contract** | Calls `GET {API_URL}/health`. Never contacts the backend from the browser — all traffic goes through the Next.js server. |
-| **Maturity** | Phase 1 scope. Pre-alpha, same as the backend. |
+| **What it shows** | Only what the backend reports. What the backend cannot tell is said to be unavailable. |
+| **How it connects** | The browser talks to this app's server, and that server to the backend. The API key never stays in the browser. |
+| **What it needs** | A backend with `RUNS_API_ENABLED=true` and an API key. |
+| **Maturity** | Pre-alpha, like the backend. |
 
-## Table of contents
+More: [what was built and what is left](../STARTIN_FRONTEND_IMPLEMENTATION.md),
+[every backend call](../STARTIN_API_MAPPING.md), [test results](../STARTIN_TEST_REPORT.md) and
+[the audit it started from](../STARTIN_FRONTEND_AUDIT.md).
 
-- [Routes](#routes)
-- [What is implemented](#what-is-implemented)
-- [Prototype carried over](#prototype-carried-over)
-- [Configuration](#configuration)
-- [Scripts](#scripts)
-- [Structure](#structure)
-- [Security notes](#security-notes)
-- [Testing](#testing)
-- [Known limits](#known-limits)
-- [Planned](#planned)
-
-## Routes
-
-| Route | Status | Purpose |
-|---|---|---|
-| `/` | Functional | Overview: backend health (Healthy / Degraded / Unreachable), version, service, environment, latency, last check time. |
-| `/api/health` | Functional | Server-side proxy that calls `GET {API_URL}/health` on the backend. The browser never calls the backend directly. |
-| `/dashboard` | Experimental | Earlier prototype dashboard (charts, policy form, telemetry store). Simulated data, not connected to the backend. Kept unchanged apart from a "simulated" label. |
-
-## What is implemented
-
-- **`/` Overview**
-  - Polls the backend health every **15 s**.
-  - Statuses:
-    - **Healthy** — backend answered `200` with `status: "ok"`.
-    - **Degraded** — backend answered with a status other than `ok`.
-    - **Unreachable** — network error, timeout after **5 s**, HTTP error, or invalid payload.
-  - Shows: version, service, environment, latency, last check time.
-- **`/api/health` proxy**
-  - Server-side route; browser never sees the backend URL.
-  - Error messages sent to the browser do not include the backend URL.
-  - Backend needs no CORS configuration (only the Next.js server talks to it).
-
-## Prototype carried over
-
-- **`/dashboard`** — earlier experimental dashboard with charts, a policy form and a
-  simulated telemetry store. Data is fabricated and it is **not** connected to the
-  backend. Kept for reference with a visible label. Nothing in this phase wires it
-  to real endpoints; the planned Control Center screens (runs, documents,
-  approvals, usage) are a separate piece of work.
-
-## Configuration
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `API_URL` | Backend base URL, read by the Next.js server at runtime | `http://localhost:8000` |
-| `NEXT_PUBLIC_API_URL` | Fallback if `API_URL` is unset | — |
-
-Both are server-side. Nothing in the browser bundle should ever embed the
-backend URL.
-
-## Scripts
+## Run it
 
 ```bash
-npm ci               # install from the lockfile
-npm run dev          # http://localhost:3000
-npm run lint
-npm run typecheck
-npm test             # vitest: health client, config, status card
-npm run build        # standalone output for Docker
+# 1. The backend, in one terminal. See ../backend/README.md for the models.
+cd backend
+export RUNS_API_ENABLED=true AUTH_MODE=api_keys SQLITE_PATH=data/startin.db
+python -m app.security keys create --tenant acme --name "Ana" --role admin   # prints the key once
+uvicorn app.main:app --port 8000
+
+# 2. The Control Center, in another.
+cd frontend
+npm ci
+npm run dev      # http://localhost:3000
 ```
 
-`npm run build` produces a standalone Next.js output, so the Docker image can
-run it without the full `node_modules` tree.
+Open the address and sign in with the key. `MEMORY_ENABLED`, `KNOWLEDGE_ENABLED`, `TOOLS_ENABLED` and
+the image flags of the backend turn on the matching parts of the interface. A part that is off says
+so, with the name of its setting.
 
-## Structure
+To try the interface without a model or an account anywhere, use the backend of the browser tests. It
+is the real backend. Only the model, the CRM and the vector database outside it are scripted, so the
+answers mean nothing:
+
+```bash
+python3 e2e/stack.py                               # keys in e2e/.stack.json
+API_URL=http://127.0.0.1:8100 npm run dev
+```
+
+## Settings
+
+All are read by the Next.js server when it runs. None reaches the browser. See
+[.env.example](.env.example).
+
+| Variable | Meaning | Without it |
+|---|---|---|
+| `API_URL` | Address of the backend | `NEXT_PUBLIC_API_URL`, then `http://localhost:8000` |
+| `SESSION_SECRET` | Encrypts the session cookie. At least 32 characters (`openssl rand -hex 32`) | A random one per process: a restart signs everybody out |
+| `SESSION_SECRET_FILE` | A file that holds it. Wins over `SESSION_SECRET` | |
+| `SESSION_COOKIE_SECURE` | `true`: the cookie travels over HTTPS only | Decided per request, from `X-Forwarded-Proto` or the address |
+
+Several instances need the same `SESSION_SECRET`. The production Compose file sets
+`SESSION_COOKIE_SECURE=true`, so sign in over HTTPS, or on `localhost`.
+
+## Screens
+
+| Address | What it is for |
+|---|---|
+| `/` | Command Center. The agents of the current execution, live activity, approvals and the composer. Three views: Command, Immersive and Focus |
+| `/workspace` | Conversations, with what was said in each, and stored images |
+| `/orchestration` | The plan of an execution as a graph or a timeline |
+| `/agents`, `/agents/<name>` | What each agent is for, does now and did lately, with its models and tools |
+| `/executions`, `/executions/<id>` | History, with filters. Result, tasks, timeline, tools and cost of one |
+| `/governance` | Approvals, what each role may do, and the audit log |
+| `/knowledge` | Documents, search and memory |
+| `/integrations` | Model providers, tools and channels, with their last known state |
+| `/system` | Health of the services, load, limits, use and cost |
+| `/settings` | Motion, navigation and the session |
+| `/dashboard` | The first prototype, with simulated numbers. Development only: a production build answers 404 |
+
+`?run=<id>` on `/` and `/orchestration` chooses the execution, so such a link can be shared inside the
+workspace. Signed out, every address shows the sign-in and then goes on to the page.
+
+Shortcuts: `Ctrl K` finds pages, executions and actions, `n` goes to the composer, `g` and a letter
+opens a page, `m` and a letter changes the view, and `?` lists them all.
+
+## How it is built
 
 ```
 src/
-├── app/              # routes: /, /dashboard, /api/health
-├── components/       # shared UI (dashboard shell, prototype widgets)
-├── features/status/  # backend health card + polling hook
-├── hooks/            # prototype telemetry simulation
-└── lib/              # config (API_URL) and API clients
+├── proxy.ts          Content-Security-Policy with a nonce for every page
+├── server/           Session cookie, same-origin check, the allowed backend routes
+├── app/              Routes. (app)/ holds the product, api/ the server side
+├── lib/api/          Zod schemas, client, and every query and change (TanStack Query)
+├── lib/              Pure logic: agent states, activity, graph, formats
+├── stores/           Interface state only (Zustand): view, draft, notices
+├── design/           Colour and shape of each agent
+├── components/       Shell, execution parts, base elements
+└── features/         One folder per screen
+e2e/                  Browser tests and the backend they run against
+tools/                Local production server, and the script that drew the backdrops
 ```
 
-## Security notes
+- **Live data is polled.** The backend has no event stream. A run in progress is read every second
+  and everything else more slowly. A hidden tab reads nothing.
+- **Motion follows the data.** An agent moves when its task runs. With reduced motion, from the
+  device or the settings, everything stands still and says the same.
+- **Statuses are never a colour alone.** Each has a word and a shape.
 
-- **No direct browser → backend traffic.** All backend calls go through
-  `/api/health` on the Next.js server. This means the backend needs no CORS
-  headers, and its internal URL is never part of the JavaScript bundle.
-- **Errors don't leak the backend URL.** The proxy strips it from any error
-  returned to the browser.
-- **No authentication in the frontend.** The Control Center does not hold API
-  keys; the `/health` endpoint is unauthenticated by design. Any future route
-  that requires a key must proxy through the server, not call the backend from
-  the browser.
+## Security
 
-## Testing
+- The API key is exchanged for a cookie: AES-256-GCM, `HttpOnly`, `SameSite=Strict`, 12 hours.
+- The server forwards a fixed list of backend routes and nothing else. The backend checks each
+  permission. What the interface hides is a courtesy, not the protection.
+- A change needs a header that another site cannot send, and the same origin.
+- Text written by a model is shown without HTML and without loading images.
+- An approval is sent once, never retried by itself, and shown as done only when the backend says so.
+
+Signing out deletes the cookie. A copy of it would work until it ends, so revoke the key if a
+computer was compromised.
+
+## Tests
 
 ```bash
-npm test
+npm run lint
+npm run typecheck
+npm test                       # Vitest: logic, server, components
+npm run build && npm run e2e   # Playwright: the production build and the real backend
 ```
 
-Vitest + Testing Library cover:
-- the health client (parsing, error paths, timeout behavior),
-- the config loader (`API_URL` resolution, fallback to `NEXT_PUBLIC_API_URL`),
-- the status card (Healthy / Degraded / Unreachable rendering).
+`npm run e2e` starts everything it needs on ports 3100, 8100 and 8101. It needs Python with the
+backend installed (`pip install -e "../backend[dev]"`). `E2E_PYTHON` names another interpreter. The
+first time, `npx playwright install chromium` gets the browser.
 
-No test calls the real backend; `fetch` is mocked.
+## Limits
 
-## Known limits
-
-- **Health only.** No run, document, approval or usage screens yet — those are
-  the planned Control Center features (see the top-level README, "Roadmap").
-- **No streaming.** The overview polls every 15 s. There is no SSE or WebSocket.
-- **No auth.** The overview is unauthenticated and shows only non-sensitive
-  fields (`status`, `service`, `version`, `environment`, `timestamp`).
-- **`/dashboard` is a prototype.** Data is simulated; do not treat it as a live
-  view of anything.
-- **No SSR data fetching.** All backend calls are made from the Next.js server
-  at request time. The health card is a client component that polls the proxy.
-
-## Planned
-
-- **Run screens** — list of runs, run detail (tasks, citations, review, usage,
-  cost), trace viewer.
-- **Document screens** — upload, status, list, delete; search.
-- **Approval screens** — pending approvals, approve/reject with compare-and-set
-  guarantee on the backend.
-- **Usage & audit** — per-tenant usage grouped by model/day/run; audit log view.
-- **Auth** — proxy a bearer token from the browser to the backend, keep the key
-  server-side where possible.
-- **Streaming** — SSE or WebSocket once the backend adds it (currently
-  poll-based).
-
-Each planned item depends on a matching backend capability. Nothing in this
-list should be read as available until it is merged and tested.
-
-## Further documentation
-
-| Document | Contents |
-|---|---|
-| `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
-| `../backend/README.md` | Backend reference: config, agents, knowledge, tools, security. |
-| `../infrastructure/README.md` | Compose stacks (development and production). |
-| `../docs/deployment.md` | Production runbook. |
-```
+- No event stream, so a change shows up to a second later, and up to ten for the list of executions.
+- The backend returns at most 100 executions, so the history and the numbers of each agent cover those.
+- No model per execution, no editing of a plan, no time estimate, no voice recording: the backend has
+  no route for the first three, and the fourth is left out for now.
+- The interface is in English only.
