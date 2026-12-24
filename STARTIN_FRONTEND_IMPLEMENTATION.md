@@ -5,10 +5,10 @@ production. The state before it is in [STARTIN_FRONTEND_AUDIT.md](STARTIN_FRONTE
 
 | | |
 |---|---|
-| **State** | Working tree only. **Nothing was committed, pushed or deployed** |
+| **State** | Pull request [#29](https://github.com/kauand3v/startIN/pull/29). **Not deployed anywhere** |
 | **Runs against** | The real backend. No screen of the product holds sample data |
 | **Checked by** | 315 unit and component tests, 32 browser tests against the real backend, and the backend's own suite. See [STARTIN_TEST_REPORT.md](STARTIN_TEST_REPORT.md) |
-| **Not checked** | A Docker image of this version. A real model was used by hand only, before the last fixes |
+| **Not checked** | Signing in to the Docker image. A real model was used by hand only |
 
 ## What was implemented
 
@@ -118,7 +118,8 @@ of its own.
    conflict, in `main.py` where both add a line in the same two places, so both lines stay. Then run
    the browser tests on top of it, and add a screen for its unresolved operations, which this
    interface does not cover.
-2. **Images and Compose.** Build the images and run the smoke tests. There was no Docker here.
+2. **The images in use.** CI builds them, starts the production stack and opens the first page. Nobody
+   has signed in to the Control Center there yet.
 3. **Node.js.** CI and the images use Node.js 20, which gets no more updates. Move both to 22 or 24.
 4. **CI.** Add a job for `npm run e2e`. Today CI runs lint, types, unit tests and the build.
 5. **A rehearsal.** Go through the main screens over HTTPS, with `SESSION_SECRET` set and the model
@@ -140,18 +141,18 @@ Later: voice input, a screen to withdraw the image consent, other languages than
 | `backend/README.md` | Yes, new route | Section added |
 | `infrastructure/README.md` | Yes, new settings | Added |
 | `STARTIN_*` reports | New | Four files |
-| `README.md`, `README.pt-BR.md` | Yes, the interface is a public capability | **Not changed.** They are being rewritten in separate work, which has the facts of this one |
-| `CHANGELOG.md`, `docs/roadmap.md`, `docs/frontend.md`, API reference, architecture | Yes: entries, the state of the interface, the new route, the session between browser and backend | **Not changed**, for the same reason |
-| Screenshots and demos | Yes, everything visible changed | Made in separate work, from this interface running |
-| Badges | The Next.js version | Goes with the README |
+| `README.md`, `README.pt-BR.md` | Yes, the interface is a public capability | Updated in both languages |
+| `CHANGELOG.md`, `docs/roadmap.md`, `docs/frontend.md`, API reference, architecture | Yes: entries, the state of the interface, the new route, the session between browser and backend | Updated, with configuration, security, deployment and getting started |
+| Screenshots and demos | Yes, everything visible changed | Ten and ten, captured from this interface running. See [the inventory](assets/INVENTORY.md) |
+| Badges | The Next.js version | Updated, and one for the licence |
 
 ### Update report
 
 | | |
 |---|---|
-| **Files updated** | `frontend/README.md`, `frontend/.env.example`, `backend/README.md`, `infrastructure/README.md`, `infrastructure/compose/.env.example`, and the four reports |
-| **Images added** | None in the documentation. `frontend/public/` has the mark and the backdrops that the interface uses |
-| **Animations added** | None |
-| **Badges changed** | None |
+| **Files updated** | `frontend/README.md`, `frontend/.env.example`, `backend/README.md`, `infrastructure/README.md`, `infrastructure/compose/.env.example`, the four reports, both READMEs, the changelog, the contribution guide and 13 pages of `docs/` |
+| **Images added** | Ten screenshots and ten stills in `assets/`. The concept image was removed. `frontend/public/` has the mark and the backdrops that the interface uses |
+| **Animations added** | Ten recordings, as MP4. Six also as GIF |
+| **Badges changed** | Next.js 14 to 16. Added: MIT licence |
 | **Links validated** | Relative links and anchors of every Markdown file, with `backend/tests/test_docs.py` |
-| **Gaps** | The rows marked "Not changed" above have to be merged together with this work, or the READMEs will describe the earlier interface |
+| **Gaps** | No image of the workspace, settings and sign-in pages. No recording inside a Docker stack |

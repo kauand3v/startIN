@@ -1,7 +1,8 @@
 # startIN test report
 
-Tests of the Control Center and of the backend route it added, run on December 23 and 24, 2026 on
-the working tree over `main` at `81bb73d`. **Every number here comes from a run that was made.** What
+Tests of the Control Center and of the backend route it added, run on December 23 and 24, 2026. The
+last browser run and CI are on the code of pull request
+[#29](https://github.com/kauand3v/startIN/pull/29), over `main` at `cd0f09a`. **Every number here comes from a run that was made.** What
 was not run is listed as such.
 
 ## Result
@@ -9,13 +10,13 @@ was not run is listed as such.
 | Suite | Result |
 |---|---|
 | Frontend, unit and component (Vitest) | **315 passed**, 0 failed, 28 files |
-| Browser, end to end (Playwright) | **All 32 pass, but not in one run**: the last full run had 1 failure, fixed since. See [below](#the-last-browser-run) |
-| Backend (pytest) | **All passed**, 3 skipped, over two runs. See [below](#the-backend-run) |
+| Browser, end to end (Playwright) | **32 passed**, 0 failed, in one run of 3.7 minutes. Run by hand. See [below](#the-last-browser-run) |
+| Backend (pytest) | **1,782 passed**, 0 skipped, in CI with Python 3.11 and 3.12. See [below](#the-backend-run) |
 | Types (`tsc --noEmit`) and lint (`eslint .`, and `ruff check .` in `backend/`) | No findings |
-| Clean install (`npm ci`), Vitest and production build | Passed with Node.js 22, and with Node.js 20 before the last small fixes |
+| Clean install (`npm ci`), Vitest and production build | Passed with Node.js 20 in CI, and with Node.js 22 by hand |
 | Known vulnerabilities (`npm audit`) | 0 |
-| Docker images, Compose, smoke tests | **Not run**: no Docker in this environment |
-| With a real model | By hand only, on the version before the last fixes. See [below](#with-a-real-model) |
+| Docker images, Compose, smoke tests | **Passed in CI**. What that covers is [below](#docker) |
+| With a real model | By hand only. See [below](#with-a-real-model) |
 
 ## How the browser tests work
 
@@ -85,7 +86,8 @@ interface, found in that run and the later ones, and are fixed:
 
 The screenshots and recordings of the project were made in separate work, with this interface, the
 real backend and Qwen 2.5 running locally in Ollama. All ten pages and ten recorded flows worked,
-without console errors or failed requests. That work found six more details, fixed since:
+without console errors or failed requests. They were made again after the last fix. The first round
+found six more details, all fixed:
 
 - The audit log cut the names of tools as if they were identifiers.
 - While the plan was being written, agents read "Not needed here" instead of "Waiting for the plan".
@@ -96,35 +98,27 @@ without console errors or failed requests. That work found six more details, fix
 
 ## The last browser run
 
-The last run of all 32 gave **31 passed and 1 failed**: the double click described above. It was a real
-fault. After the fix, only the tests that use the changed code were run again, on the final build:
+All 32 ran together on the code of the pull request, commit `32caa4c`, and **all passed**.
 
-| Run again | Result |
-|---|---|
-| The double click, 12 times in a row | 12 passed |
-| The other 8 tests of objectives and decisions | 7 passed at once. The one with the twelve steps failed, see below, and then passed 4 times of 4 |
-| The 5 other tests that send an objective or read who may | 5 passed |
+The full run before that one gave 31 passed and 1 failed: the double click described above, a real
+fault. After the fix it passed 12 times in a row. The repeated runs also showed a mistake in a test. The
+scripted Researcher worked for 0.6 seconds and the interface asks once per second, so it could go from
+waiting to done without being seen at work. It now works for two seconds in that test. A real task that
+short can be missed in the same way: the interface then shows it as done, which is true.
 
-The failure in the twelve steps was in the test. The scripted Researcher worked for 0.6 seconds and the
-interface asks once per second, so it could go from waiting to done without being seen at work. It
-now works for two seconds in that test. A real task that short can be missed in the same way: the
-interface then shows it as done, which is true.
+## Docker
 
-So 14 of the 32 passed on the final build, and the other 18 on the build before the fix. The fix
-touches only sending objectives, cancelling, resuming and deciding.
+There is no Docker where this was built, so these ran on GitHub, on the same commit. CI built both
+images and started the development and the production stack. In the production stack it checked that
+the Control Center answers and opens its first page. **It did not sign in to it there**: every page
+behind the sign-in was tested outside Docker.
 
 ## The backend run
 
-The full suite gave 1,739 passed and 3 skipped, with 9 errors and 3 failures. Two causes, neither in
-the code:
-
-- 9 errors and 2 failures came from text recognition packages missing in this environment. With the
-  versions that the project pins installed, those two files gave 58 passed.
-- 1 failure came from the documentation test: the audit linked to a report that was not written yet.
-  With the reports in place it passes.
-
-The 3 skipped need a running Redis and Qdrant (`REDIS_TEST_URL`, `QDRANT_TEST_URL`). The new route has
-11 tests of its own: roles, tenants, both sign-in modes, flags, and no secret in the answer.
+The full suite runs in CI with a real Redis and Qdrant. By hand, before the pull request, it gave 1,739
+passed and 3 skipped, with 9 errors and 3 failures. None were in the code: text recognition packages
+were missing there, and the audit linked to a report that was not written yet. The new route has 11 tests
+of its own: roles, tenants, both sign-in modes, flags, and no secret in the answer.
 
 ## Not covered
 

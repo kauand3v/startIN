@@ -1,7 +1,8 @@
 # startIN API mapping
 
 Which backend route is behind each screen and control of the Control Center.
-Checked against the code of `main` at `81bb73d` plus this change.
+Checked against the code of `main` at `81bb73d` plus this change. Nothing in `backend/app/` changed on
+`main` between that and `cd0f09a`, where the pull request starts.
 
 ## The path of a call
 
