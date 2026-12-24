@@ -140,14 +140,14 @@ curl -X POST localhost:8000/api/v1/runs "${H[@]}" -H 'Content-Type: application/
   -d '{"objective": "Add a note to the Acme contact: proposal sent today"}'
 ```
 
-The note is not written yet. It waits for you:
+The note is not written yet. The run is `waiting`, for you:
 
 ```bash
 curl "localhost:8000/api/v1/approvals?status=pending" "${H[@]}"
 curl -X POST localhost:8000/api/v1/approvals/<approval id>/approve "${H[@]}"
 ```
 
-[Governance](governance.md) explains the rules. Slack can do the same with buttons: see [`integrations/slack/README.md`](../integrations/slack/README.md).
+The note is written, and the run goes on to its result. [Governance](governance.md) explains the rules. Slack can do the same with buttons: see [`integrations/slack/README.md`](../integrations/slack/README.md).
 
 ## 6. Use keys and roles
 

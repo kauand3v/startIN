@@ -1,6 +1,6 @@
 # Roadmap
 
-What is done, what is being built and what may come. Last reviewed on **23 December 2026** against `main` at `81bb73d`. Changes already made are in the [changelog](../CHANGELOG.md).
+What is done, what is being built and what may come. Last reviewed on **24 December 2026** against `main` at `cd0f09a`, with the governance work of [#30](https://github.com/kauand3v/startIN/pull/30) added. Changes already made are in the [changelog](../CHANGELOG.md).
 
 Planned items are intentions, not promises, and have no dates.
 
@@ -47,11 +47,12 @@ Planned items are intentions, not promises, and have no dates.
 |---|---|---|
 | Planning, parallel execution, aggregation, review | **Completed** | |
 | Time and token limits, retries, cancel | **Completed** | |
-| Resume of failed and cancelled runs | **Completed** | [Can repeat an action](execution-engine.md#resume) of a task that had not succeeded |
-| Durable record of operations, so that a resume does not repeat an action | **In progress** | Written and tested on a local copy. Not merged. [Milestone](#actions-that-never-repeat) |
-| Runs that pause for an approval and then continue | **In progress** | Same work as above |
+| Resume of failed and cancelled runs | **Completed** | Goes on from the [last saved call](execution-engine.md#resume) |
+| Durable record of operations, so that a retry, a resume or a restart does not repeat an action | **Completed** | [At most once, not exactly once](execution-recovery.md#what-is-guaranteed). Tested by killing the real server process, with a simulated model and application |
+| Runs that wait for a person and then go on | **Completed** | Also after a restart, with `MEMORY_ENABLED` |
+| Automatic resume of runs that were working when the server crashed | **Under investigation** | A person resumes them today |
 | Streaming of progress and results | **Planned** | Clients poll today |
-| Custom agents through configuration | **Planned** | New agents need code today |
+| Custom agents through configuration | **Planned** | New agents need code today. The registry limits the built-in ones |
 | JavaScript rendering in the Browser agent | **Planned** | Static pages only today |
 
 ## Governance
@@ -61,8 +62,9 @@ Planned items are intentions, not promises, and have no dates.
 | Grants per agent, permissions per tenant, schemas, approval of writes | **Completed** | |
 | Guardian on objectives, outputs, tool data and citations | **Completed** | |
 | Mandatory approval in runs that involve images | **Completed** | |
-| Registry of agents with owner, version, permissions, expiry and suspension | **In progress** | Written and tested on a local copy. Not merged. |
-| Revoking an approval, and a second person for approvals | **In progress** | Part of the operations record. Not merged |
+| Registry of agents with owner, version, permissions, expiry and suspension | **Completed** | [Agent governance](agent-governance.md). Optional, a file read at startup |
+| Revoking an open approval, and a second person for approvals | **Completed** | The second person is off by default, and cannot tell that a key and a Slack account are one person |
+| Screens to suspend an agent and to settle actions in doubt | **Planned** | Through the API today, and the command line for agents |
 | Reviewer reads the text found in images | **Under investigation** | Design approved as optional, [step 4](multimodal-guardian-reviewer.md). Not started. |
 | Approval by several people, or by amount | **Under investigation** | |
 | Budgets that stop spending | **Planned** | Cost is recorded and not capped. Tokens per run can be capped. |
@@ -106,6 +108,7 @@ Planned items are intentions, not promises, and have no dates.
 |---|---|---|
 | Declared REST connectors | **Completed** | Generic. Tested end to end with a simulated application |
 | Slack: mentions, tools, approval buttons | **Completed** | Tested with simulated calls, not a live workspace |
+| Idempotency keys for REST connectors | **Completed** | [Declared per operation](execution-recovery.md#when-an-action-is-sent-again). Tested with a simulated application |
 | Connectors for specific products, database tools | **Planned** | |
 | Marketplace for tools and agents, third-party agents | **Under investigation** | |
 
@@ -143,21 +146,13 @@ Planned items are intentions, not promises, and have no dates.
 | Second documentation check in CI | **Planned** | `scripts/docs/check.py` compares the API reference and the settings with the code. It runs by hand today |
 | Documentation set, changelog, contribution guide | **Completed** when this page is on `main` | |
 | Licence | **Completed** when [`LICENSE`](../LICENSE) is on `main` | MIT, for the Community Edition |
-| Backend type check in CI | **Planned** | mypy reports 56 errors in 17 files with default settings |
+| Backend type check in CI | **Planned** | mypy reports 43 errors in 14 files with default settings |
 | One `.env` file that works for every setting | **Planned** | [Part of it is ignored today](configuration.md#where-to-set-them) without `--env-file` |
 | Clean-up of `prototypes/` | **Planned** | Issue [#2](https://github.com/kauand3v/startIN/issues/2) describes the old code |
 
 ## Next milestones and when they count as done
 
 A milestone is complete when **every** line is true, on `main`, with the evidence in CI or written down.
-
-### Actions that never repeat
-
-- Every tool call that can change something has a durable record before it is sent.
-- Resuming a run after a crash, at any point, does not send an action again when nobody can tell whether it happened. The page says *at most once*, and never *exactly once*, for services without idempotency keys. A test stops the process between sending and recording, and checks it.
-- An action whose outcome is unknown is shown as unknown and waits for a person.
-- A run that waited for an approval continues after it, also when the backend was restarted in between.
-- [Execution engine](execution-engine.md#resume) and [Governance](governance.md#approvals-and-the-run) describe the new behaviour, and their warnings are gone.
 
 ### A Control Center you can work in
 

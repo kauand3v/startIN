@@ -125,7 +125,7 @@ a message.
 | `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/agents`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
 | `MEMORY_ENABLED=true` | `/api/v1/conversations` (needs runs API) |
 | `KNOWLEDGE_ENABLED=true` | `/api/v1/knowledge/*` (needs runs API, Qdrant, an embedding model) |
-| `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals` (needs runs API, tools file) |
+| `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals`, `/api/v1/operations` (needs runs API, tools file) |
 | `METRICS_ENABLED=true` / `METRICS_TOKEN` | `GET /metrics` + bearer token |
 | `MULTIMODAL_ENABLED=true` | Phase 7.0 foundation (no route) |
 | `VOICE_ENABLED=true` | `/api/v1/audio/*` (needs `MULTIMODAL_ENABLED` + `STT_MODEL`) |

@@ -132,7 +132,7 @@ curl -X POST localhost:8000/api/v1/runs -H "Authorization: Bearer $STARTIN_KEY" 
 
 The Planner and every agent get the last `MEMORY_HISTORY_MESSAGES` messages (10) within `MEMORY_HISTORY_MAX_CHARS` (12,000). A run that completes adds its objective and its result. A run that fails adds nothing. Citation labels are removed from what agents see, because labels belong to one run.
 
-**Persistent runs.** Runs are stored in SQLite and survive a restart, with their plan, tasks, outputs, citations and review. Without memory, the latest 1,000 runs live in the process.
+**Persistent runs.** Runs are stored in SQLite and survive a restart, with their plan, tasks, outputs, citations and review. A run that waits for a person still waits after it. The progress of a task that calls tools is stored too, with the messages it exchanged with the model, so that it can [go on](execution-engine.md#persistence-and-restarts). It is deleted when the task succeeds. Without memory, the latest 1,000 runs live in the process.
 
 What memory is not: agents do not learn from past runs, do not search old conversations and have no private memory of their own.
 
@@ -148,7 +148,7 @@ What memory is not: agents do not learn from past runs, do not search old conver
 | Data | How |
 |---|---|
 | Document and its vectors | `DELETE /api/v1/knowledge/documents/{document_id}`. One that is still processing answers `409`. |
-| Conversation | `DELETE /api/v1/conversations/{conversation_id}`. Images its runs used go with it. |
+| Conversation | `DELETE /api/v1/conversations/{conversation_id}`. Images its runs used go with it, and so does the saved progress of its runs. |
 | Runs | Not possible through the API. A run keeps the excerpts it cited after the document is deleted. |
 
 Nothing here expires by itself. Only [image attachments](multimodal.md) have a retention period.

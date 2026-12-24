@@ -99,10 +99,12 @@ The engine knows agents only through `Agent.run(AgentTask) -> AgentResult` (`app
 | `inputs` from earlier tasks, with citations | `citations` used in the output |
 | `history`, `images` | `model` that answered |
 | `tool_calls`, filled while the agent works | `usage` in tokens |
+| `progress`, where it saves its place and goes on from | |
+| `requested_by`, `origin_run_id`, `may_read_documents` | |
 
-An agent fails by raising `AgentError`, which carries the tokens already spent. An empty answer is a failure.
+An agent fails by raising `AgentError`, which carries the tokens already spent. An empty answer is a failure. An agent that cannot go on without a person raises `TaskSuspended`, and is run again with its saved progress after the decision.
 
-A new agent is a class with a `name`, a `description` (the Planner chooses agents by reading it) and `run`, registered in the `AgentRegistry`. This is a code change. There is no way to add an agent through configuration or the API.
+A new agent is a class with a `name`, a `description` (the Planner chooses agents by reading it) and `run`, registered in the `AgentRegistry`. This is a code change. There is no way to add an agent through configuration or the API. The [agent registry](agent-governance.md#the-agent-registry) limits the agents that exist and does not create any.
 
 ## Agents with tools
 
@@ -110,7 +112,8 @@ An agent granted tools runs a bounded loop:
 
 1. The model sees the tools this agent may use for this tenant.
 2. It asks for one or more calls. Each goes through the [tool executor](governance.md#what-happens-to-a-tool-call), which may run it, refuse it or hold it for approval.
-3. The outcomes go back to the model, and it continues.
+3. If a call is held, or nobody can tell whether it happened, the task saves its place and [waits](execution-engine.md#waiting-for-a-person).
+4. The outcomes go back to the model, and it continues.
 
 After `TOOL_MAX_CALLS_PER_TASK` calls (5), further calls are refused and the model is asked to answer with what it has. Every call is recorded on the task as it happens, also when the task later fails.
 
@@ -140,12 +143,14 @@ Registered only when `BROWSER_ALLOWED_DOMAINS` is set. It reads the URLs in its 
 |---|---|
 | `"agent": "analyst"` in the request | One task for that agent. The Planner is skipped. |
 | [Tenant permissions](governance.md#tenant-permissions) | The Planner sees only the tenant's agents. Naming another one is refused. |
+| [Agent registry](agent-governance.md#the-agent-registry), when there is one | Only agents in the file run, in their environments and until they expire. |
+| [Suspension](agent-governance.md#suspending-an-agent) | A suspended agent is not offered to the Planner, does not start tasks, and what it returns afterwards is not used. |
 | Images in the run | Only agents with a model that can see images take part. |
 | `BROWSER_ALLOWED_DOMAINS` empty | The Browser agent does not exist. |
 
 ## Limits
 
-- The five working agents are built in. A governed registry of custom agents is [in progress](roadmap.md#governance).
+- The five working agents are built in. Creating agents through configuration is [planned](roadmap.md#agent-runtime).
 - No agent executes code by itself. `sandbox.run_python` is a [tool](governance.md#tools-and-where-they-come-from) that has to be granted.
 - Agents do not keep memory of their own between runs. What persists is the [conversation and the run](knowledge-memory.md#memory).
 - The Reviewer sees the result and its cited passages. It does not see whole documents, tool results or images.
