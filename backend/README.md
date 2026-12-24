@@ -122,7 +122,7 @@ a message.
 
 | Variable | Mounts |
 |---|---|
-| `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
+| `RUNS_API_ENABLED=true` | `/api/v1/runs`, `/api/v1/workspace`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
 | `MEMORY_ENABLED=true` | `/api/v1/conversations` (needs runs API) |
 | `KNOWLEDGE_ENABLED=true` | `/api/v1/knowledge/*` (needs runs API, Qdrant, an embedding model) |
 | `TOOLS_ENABLED=true` | `/api/v1/tools`, `/api/v1/approvals` (needs runs API, tools file) |
@@ -453,6 +453,15 @@ each task). Each limit hit is logged, counted and audited
 Every model call is recorded (`llm_usage`) with tenant, run, task, provider,
 model, tokens and cost (from `LLM_PRICES`; no built-in prices). `GET
 /api/v1/usage?group_by=model|day|run` (`usage:read`) aggregates per tenant.
+
+### Workspace description
+
+`GET /api/v1/workspace` (`runs:read`) tells a client what it is talking to: the
+caller with its role and permissions, the features that are on, the limits, the
+agents with their model chains, and the providers. Read-only, without keys or
+addresses. `circuit` and `last_call` of a model come from calls already made
+and are null when nothing is known, so reading them calls no model. The Control
+Center is built on it.
 
 ### Audit log
 

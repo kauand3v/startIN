@@ -118,6 +118,11 @@ class Agent(ABC):
     name: str
     description: str
 
+    @property
+    def role(self) -> str:
+        """What the agent does, without the tools it was granted."""
+        return self.description
+
     @abstractmethod
     async def run(self, task: AgentTask) -> AgentResult:
         """Execute ``task`` and return its result."""

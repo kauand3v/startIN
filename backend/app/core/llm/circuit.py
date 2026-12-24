@@ -66,6 +66,8 @@ class _Breaker:
     probing: bool = False
     #: Incremented on every state change; tickets from older ones are stale.
     generation: int = 0
+    #: Whether the last call that finished answered; ``None``: none finished.
+    last_ok: bool | None = None
 
 
 class CircuitBreakers:
@@ -99,6 +101,13 @@ class CircuitBreakers:
             if breaker.state is CircuitState.OPEN and self._cooled_down(breaker):
                 return CircuitState.HALF_OPEN
             return breaker.state
+
+    def last_call_ok(self, ref: ModelRef) -> bool | None:
+        """Whether the last finished call to ``ref`` answered. ``None``: no call
+        to it finished since the server started, so nothing is known."""
+        with self._lock:
+            breaker = self._breakers.get(str(ref))
+            return breaker.last_ok if breaker is not None else None
 
     def acquire(self, ref: ModelRef) -> Ticket | None:
         """A ticket if a call to ``ref`` may go out now, else ``None``. For a
@@ -136,6 +145,7 @@ class CircuitBreakers:
             breaker.state = CircuitState.CLOSED
             breaker.failures = 0
             breaker.probing = False
+            breaker.last_ok = True
         self._notify(ref, changed)
 
     def failure(self, ref: ModelRef, ticket: Ticket | None = None) -> None:
@@ -147,6 +157,7 @@ class CircuitBreakers:
                 return
             breaker.failures += 1
             breaker.probing = False
+            breaker.last_ok = False
             if breaker.state is CircuitState.HALF_OPEN or (
                 breaker.state is CircuitState.CLOSED and breaker.failures >= self.failure_threshold
             ):
