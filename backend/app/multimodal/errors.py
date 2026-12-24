@@ -48,6 +48,10 @@ code                               status  meaning
 ``too_many_attachments``           422     a run was given more images than
                                            ``IMAGE_INPUT_MAX_PER_RUN``
 ``model_lacks_vision``             422     no model the run may use can see images
+``image_rejected``                 422     the image screening found something that
+                                           the Guardian's rules block
+``image_screening_unavailable``    503     the image could not be screened, so it is
+                                           not used
 ``client_disconnected``            499     the client left before the answer (logged
                                            only: nobody receives it)
 =================================  ======  ===========================================
@@ -136,6 +140,17 @@ class TranscriptRejectedError(MediaRejectedError):
         self.rules = rules
 
 
+class ImageRejectedError(MediaRejectedError):
+    """The Guardian found a blocked pattern or a credential in the text of an
+    image (:mod:`.screening`)."""
+
+    default_code = "image_rejected"
+
+    def __init__(self, message: str, *, rules: tuple[str, ...]):
+        super().__init__(message)
+        self.rules = rules
+
+
 class ConsentRequiredError(MediaError):
     status_code = 428
     default_code = "consent_required"
@@ -172,6 +187,15 @@ class ProviderFailureError(MediaError):
 class MediaUnavailableError(MediaError):
     status_code = 503
     default_code = "media_unavailable"
+
+
+class ScreeningUnavailableError(MediaUnavailableError):
+    """An image could not be screened (:mod:`.screening`), so it is not used."""
+
+    default_code = "image_screening_unavailable"
+
+    def __init__(self, message: str = "the image could not be screened: try again"):
+        super().__init__(message, retry_after=5)
 
 
 class ProviderTimeoutError(MediaError):

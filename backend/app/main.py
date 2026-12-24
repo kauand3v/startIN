@@ -114,6 +114,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         MultimodalSettings,
         attachments_dir_from_env,
         build_attachment_service,
+        build_image_screener,
         build_multimodal_runtime,
         image_notice,
         reconcile_at_startup,
@@ -328,6 +329,12 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             # the notice names every model they may be sent to, and the
             # Reviewer's, which receive what the results say about them.
             runtime = multimodal
+            multimodal.attachments.screener = build_image_screener(
+                mm_settings,
+                guardian,
+                audit=audit_log,
+                production=settings.environment == "production",
+            )
             orchestrator.images = AttachmentImages(
                 multimodal.attachments,
                 consents=multimodal.consents,

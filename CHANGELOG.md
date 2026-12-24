@@ -1,0 +1,144 @@
+# Changelog
+
+Notable changes to startIN. Each entry links to the pull request that made it.
+
+**No version has been released.** There is no tag, no GitHub release and no published container image. The code reports version `0.1.0` and its status is pre-alpha, so everything below is **Unreleased**. The first tag will turn this section into a version.
+
+The categories are Added, Changed, Fixed, Security, Performance, Documentation and Removed. How this file is maintained is described in the [documentation policy](docs/DOCUMENTATION_MAINTENANCE.md#changelog). What comes next is in the [roadmap](docs/roadmap.md).
+
+## Unreleased
+
+Version in the code: `0.1.0`, pre-alpha. December 2026.
+
+### Added
+
+**Agent runtime**
+
+- Planner, dependency-ordered execution in parallel, checked run and task states, result aggregation and the Reviewer, with the Researcher, Analyst, Developer and Creative agents. ([#7])
+- Guardian, a rule-based checker of objectives and outputs, and the Browser agent for allowed domains. ([#8])
+- Runs over HTTP: start, list and read. Off by default. ([#8])
+- Cancel a run, resume a failed or cancelled one, and retry tasks after a provider outage. ([#12])
+- Time limit and token budget per run, and a limit of runs in flight per tenant. ([#11])
+
+**Knowledge and memory**
+
+- PDF ingestion, passage search in Qdrant and page-level citations that stay consistent across agents. ([#9])
+- Conversations, and runs that survive a restart. ([#9])
+
+**Governance and tools**
+
+- Tool registry, per-agent grants, JSON Schema validation, REST connectors declared in a file, and native tool calling. ([#10])
+- Human approval of write actions, with single execution, expiry and an API. ([#10])
+- Slack: mentions start runs, agents read and post in allowed channels, and buttons decide approvals. ([#10])
+- Four roles, a permission on every route, and a file of agents and tools allowed per tenant. ([#12])
+
+**Model providers**
+
+- Provider-neutral model layer with Ollama and OpenAI. ([#5])
+- Anthropic and Google Gemini, a model chain per agent, and a circuit breaker per model. ([#13])
+
+**Multimodal**, off by default
+
+- Shared foundation: media validation, temporary storage, consent records and usage. ([#16])
+- Audio upload and transcription. ([#17])
+- Image attachments, with sanitisation, retention and deletion. ([#18])
+- Images as input to agents, with a processing notice and consent. ([#19])
+
+**Observability and operations**
+
+- Audit log, run traces and Prometheus metrics. ([#11])
+- Token and cost ledger, priced from configuration. ([#12])
+- Readiness endpoint, graceful drain on shutdown and online SQLite backups. ([#13])
+- Production Compose stack, release workflow for versioned images with SBOM and provenance, and an operations runbook. The workflow has not been run yet. ([#13])
+- `wait-for-health.sh`, which waits for a container with a bound. ([#24])
+
+**Interface**
+
+- Control Center with the health of the backend, through a server-side proxy. ([#5])
+
+**Developer experience**
+
+- FastAPI backend package, CI for backend, frontend and containers, Dockerfiles and the development stack. ([#5])
+- End-to-end tests against a real server process, and a smoke test of the stack. ([#12])
+- A test that checks links and other facts in the documentation. ([#24])
+- Benchmark of two OCR engines. ([#26])
+
+### Changed
+
+- The project is now called **startIN**. Code identifiers keep the first name, `koreai`. (`eb37812`, 21 December)
+- The earlier prototypes moved to `prototypes/`. The product does not use them. ([#5])
+- In runs that involve images, writes, sensitive reads and unclassified tools always wait for approval, whatever the tools file says. ([#25])
+- The image processing notice changed twice and has to be accepted again. ([#25], [#27])
+
+### Fixed
+
+- Gemini: function call ids are returned as the API expects, and malformed metadata leads to fallback instead of an error. ([#14])
+- The Redis cache could wait twice as long as its limit. ([#14])
+- Images of deleted conversations stayed on disk when attachments were turned off. They are now removed at startup and every hour. ([#20], [#23])
+- Expired images were not purged while attachments were turned off. ([#23])
+- The production smoke test, and later the restore procedure, no longer fail while Redis is still marked unhealthy. ([#21], [#24])
+
+### Security
+
+- API keys bound to one tenant, stored as hashes, with expiry and revocation. The shared development key is refused in production. ([#11])
+- Runs, documents, conversations, approvals and audit events are isolated per tenant. ([#11])
+- Secrets can be read from files, and are redacted from logs. ([#11])
+- Code written by agents runs only in a gVisor container without network. ([#11])
+- Connectors and the Browser agent reach public addresses only, unless a connector is explicitly allowed otherwise. ([#8], [#10])
+- Approvals say whether images were involved, and the review says that it did not see them. ([#25])
+- The text in images is read locally and checked for credentials and blocked patterns before a model gets the image. This cannot be turned off in production. ([#27])
+
+### Performance
+
+- Optional cache, in Redis or in memory, for embeddings and complete answers, separated by tenant. ([#13])
+
+No performance figures of the platform have been published. The evaluation of the Go gateway prototype and the OCR benchmark have their own measurements: [gateway](docs/go-gateway-evaluation.md), [OCR](docs/ocr-benchmark.md).
+
+### Documentation
+
+- README rewritten for startIN. ([#15])
+- Design decision on images, the Guardian and the Reviewer. ([#22])
+- Documentation aligned with the code of Phases 1 to 7.2b. ([#24])
+- [MIT License](LICENSE) for the Community Edition. ([#28])
+- A documentation set in `docs/`, a Portuguese README, this changelog, the roadmap, contribution and security guides, a register of badges and a maintenance policy. Statements that did not match the code were corrected. They are listed in the [audit](STARTIN_DOCUMENTATION_AUDIT.md). ([#28])
+
+### Removed
+
+- The contributing and licence sections of the README. (`4b4c59c`, 15 December)
+
+### Before you upgrade a running copy
+
+Relevant if you deployed `main` during December:
+
+- API keys created before roles existed are `admin`. Replace them with narrower ones. ([#12])
+- Callers must accept the current image notice again. Until then, runs with images answer `428`. ([#27])
+- A connector's `GET` without `read_risk` waits for approval in runs that involve images. ([#25])
+- The backend image is larger, and image screening needs about 1.5 GB more memory when image input is on. ([#27])
+
+## Earlier prototypes
+
+From June to December 2026 the repository held Python, Go and TypeScript prototypes under the name KoreAI. They were never released. They are kept in [`prototypes/`](prototypes/README.md), and the consolidated code starts with [#5].
+
+[#5]: https://github.com/kauand3v/startIN/pull/5
+[#7]: https://github.com/kauand3v/startIN/pull/7
+[#8]: https://github.com/kauand3v/startIN/pull/8
+[#9]: https://github.com/kauand3v/startIN/pull/9
+[#10]: https://github.com/kauand3v/startIN/pull/10
+[#11]: https://github.com/kauand3v/startIN/pull/11
+[#12]: https://github.com/kauand3v/startIN/pull/12
+[#13]: https://github.com/kauand3v/startIN/pull/13
+[#14]: https://github.com/kauand3v/startIN/pull/14
+[#15]: https://github.com/kauand3v/startIN/pull/15
+[#16]: https://github.com/kauand3v/startIN/pull/16
+[#17]: https://github.com/kauand3v/startIN/pull/17
+[#18]: https://github.com/kauand3v/startIN/pull/18
+[#19]: https://github.com/kauand3v/startIN/pull/19
+[#20]: https://github.com/kauand3v/startIN/pull/20
+[#21]: https://github.com/kauand3v/startIN/pull/21
+[#22]: https://github.com/kauand3v/startIN/pull/22
+[#23]: https://github.com/kauand3v/startIN/pull/23
+[#24]: https://github.com/kauand3v/startIN/pull/24
+[#25]: https://github.com/kauand3v/startIN/pull/25
+[#26]: https://github.com/kauand3v/startIN/pull/26
+[#27]: https://github.com/kauand3v/startIN/pull/27
+[#28]: https://github.com/kauand3v/startIN/pull/28

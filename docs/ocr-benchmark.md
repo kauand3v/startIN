@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | Measured on 2026-12-22. **RapidOCR is the owner's choice (D2, 2026-12-22)**, as recommended here. Nothing in the backend uses an OCR engine yet. |
+| Status | Measured on 2026-12-22. **RapidOCR is the owner's choice (D2, 2026-12-22)**, as recommended here. The backend uses it since Step 3 ([image screening](multimodal.md#image-screening)). |
 | Question | Which local engine should read the text of an image, so that the Guardian can check it before any model sees the image (Step 2 of [the design decision](multimodal-guardian-reviewer.md#6-steps-in-order)) |
 | Engines | Tesseract 5.5.6 with its standard `eng` and `por` data; RapidOCR 3.10.1 (PP-OCRv6 small models) on ONNX Runtime 1.32.0 |
 | Reproduce | [`backend/benchmarks/ocr`](../backend/benchmarks/ocr/README.md) |
@@ -39,9 +39,9 @@ when the backend's Guardian, with its rules unchanged, reports the right rule
 on the text the engine returned.
 
 **Repair** is a set of fixed text rules applied to a copy of the engine's text
-before the same Guardian rules (`repair.py`). It undoes what OCR does to a
-credential: a space put inside it, `_` read as a space, `-----` read as a dash,
-`AIza` read as `Alza`. It is part of the measurement, not of the backend.
+before the same Guardian rules (`app/multimodal/ocr_repair.py`, which the backend
+uses too). It undoes what OCR does to a credential: a space put inside it, `_`
+read as a space, `-----` read as a dash, `AIza` read as `Alza`.
 
 Tesseract was tuned on a first set of images and the repair step corrected on a
 second, where its first version raised false alarms on 12 to 15% of the clean
@@ -135,7 +135,10 @@ stays loaded between images; the first image includes loading the models.
   measured, because the test environment could not reach Debian's servers.
 - **Network.** RapidOCR ran with the network cut off: the models it uses by
   default come inside the package. Choosing other models makes it download them
-  at run time, which a screening must not do.
+  at run time, which a screening must not do. ONNX Runtime's packages also send
+  usage events to Microsoft unless `ORT_DISABLE_TELEMETRY=1` is set ([its privacy
+  statement](https://github.com/microsoft/onnxruntime/blob/main/docs/Privacy.md)).
+  The benchmark and the screening set it.
 - **Licences.** Tesseract, RapidOCR and the PP-OCR models are Apache-2.0, and
   ONNX Runtime is MIT, according to their packages. The OpenCV package that
   RapidOCR needs also carries FFmpeg libraries under the LGPL.
@@ -144,27 +147,65 @@ stays loaded between images; the first image includes loading the models.
 
 - The images are synthetic. Real screenshots have more colours, icons, overlaps
   and fonts; real photos have glare and moiré. Expect lower recall in use.
-- Not measured: handwriting, rotated or vertical text, QR codes, languages
-  other than English and Portuguese, and text hidden on purpose.
+- Not measured: handwriting, QR codes, languages other than English and
+  Portuguese, and text hidden on purpose. Text turned by 90, 180 or 270 degrees
+  was only tried later, on 40 images (below).
 - A clean result means that no rule matched the text the engine read. It does
   not mean that the image is safe, and it does not detect prompt injection.
   The approval rules of Step 1 stay necessary.
 
-## What this means for Step 3
+## What this meant for Step 3
 
-Step 3 (screening) is not started. With RapidOCR, it should:
+With RapidOCR, the screening was to:
 
 1. **Include a repair step.** Without one, more than a third of the private
    keys and a quarter of the Google keys pass. The Guardian's rules do not
-   change: they check the text as read, and then the repaired copy.
+   change: they check the text as read, and then the repaired copy. *Done.*
 2. **Keep one engine process alive, with a limit on memory (about 1 GiB) and on
    time**, and give it decoded pixels, so OpenCV's image decoders never see an
-   upload.
+   upload. *Done, with a limit of 2 GiB: a page of small text needs more than 1.*
 3. **Measure a second reading at another scale** for the lines RapidOCR loses.
-   It would at least double the time per image.
+   It would at least double the time per image. *Measured and adopted (below).*
 4. **Pin the exact versions** of RapidOCR, its models and ONNX Runtime, and
-   record them with each screening, as the design already asks.
+   record them with each screening, as the design already asks. *Done.*
 5. **Review the `sk-` rule.** With no override (D4), a false alarm blocks an
    image for good. The OpenAI rule already matches ordinary hyphenated names of
    that length, such as `sk-learn-pipeline-for-the-monthly-report`, with or
-   without OCR.
+   without OCR. *Reviewed, unchanged: outputs and tool data go through the same
+   rule, and a stricter one would miss keys there.*
+
+## The screening as built
+
+Measured on 2026-12-23 with the same 852 images, given to the backend's own
+screening (`python -m benchmarks.ocr.screening`): its OCR process, two readings
+of each image, the repair step and the Guardian.
+
+| Images | Blocked |
+| --- | ---: |
+| With a credential | 560 of 560 (99.3%-100%) |
+| With a blocked phrase | 142 of 144 (95%-99.6%) |
+| With neither (false alarms) | 0 of 148 (0%-2.5%) |
+
+The two phrases it missed are one in 12 px text and one in a photo of a screen.
+These images are the ones that showed what to improve, so expect less on others.
+
+- **The second reading.** With one reading, 3 credentials and 2 phrases were
+  missed. Reading those 5 images again, enlarged by 1.25, found the 3
+  credentials. On the 148 clean images it raised no false alarm.
+- **Lines the engine is unsure of** are kept, not dropped (`text_score` 0). On
+  one reading of the 852 images this changed no result.
+- **Turned text.** 40 screenshots with a credential, turned: 35 found at 90
+  degrees, 38 at 180 and 39 at 270. This was one try, not part of the design.
+
+Time and memory of the process on the machine above, with 4 threads:
+
+| Image | Time | Peak allocated |
+| --- | ---: | ---: |
+| Screenshot, 1,280 x 800, some lines of text (18 images) | 1.5 s (median) | not measured |
+| 1,280 x 800, full of 12 px text | 10 s | 0.9 GB |
+| 1,568 x 1,176, full of 12 px text | 18 s | 1.1 GB |
+| 1,568 x 1,568, full of 12 px text | 23 s | 1.2 GB |
+| 3,000 x 3,000, full of 12 px text | 88 s | 3.4 GB |
+
+The process takes 3 s to start. It gives the memory back after each image: over
+seven large images in a row it did not grow.

@@ -108,6 +108,18 @@ class GuardianAgent:
     def check_output(self, text: str, *, task_id: str | None = None) -> list[GuardianFinding]:
         return self._check_data(text, "output", task_id)
 
+    def output_rules(self) -> str:
+        """The rules :meth:`check_output` applies, as text that changes when
+        they do. A result kept from an earlier check (the image screening)
+        names the rules it was made with and is not used under others."""
+        secrets = (
+            [[label, p.pattern, p.flags] for label, p in SECRET_PATTERNS.items()]
+            if self.policy.detect_secrets
+            else []
+        )
+        blocked = [[p.pattern, p.flags] for p in self._blocked]
+        return json.dumps({"secrets": secrets, "blocked": blocked})
+
     def check_tool_data(
         self,
         text: str,

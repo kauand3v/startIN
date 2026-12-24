@@ -201,12 +201,28 @@ which are sent to the models of the agents' chains that can see images. See
   OpenAI `gpt-4o`/`gpt-4.1`/`gpt-5` families, Claude, Gemini; Ollama models
   through `VISION_MODELS`). Otherwise the backend logs a warning at startup
   and refuses runs with images (`422 model_lacks_vision`).
+- **Image screening is mandatory.** The text in each image is read on the
+  server (OCR) and checked for credentials and `GUARDIAN_BLOCKED_PATTERNS`
+  before a model gets the image. The released image contains what it needs. The
+  backend does not start with `IMAGE_SCREENING=off` or
+  `GUARDIAN_DETECT_SECRETS=false`, nor if the engine does not work.
+  - Give the backend container about 1.5 GB more memory. Each image takes CPU
+    time: on 4 cores, 1.5 s for a usual screenshot and up to 23 s for one full of
+    small text. If such images fail with `503 image_screening_unavailable`, raise
+    `IMAGE_SCREENING_TIMEOUT_SECONDS` (60). Raise that and
+    `IMAGE_SCREENING_MEMORY_MB` (2048) along with `IMAGE_MAX_SIDE`.
+  - An upload answers after the screening: let the proxy wait at least as long
+    as that timeout for `POST /api/v1/attachments` and `POST /api/v1/runs`.
+  - Changing the blocked patterns, or upgrading to another OCR version, has
+    each stored image screened again before its next use.
+  - See [multimodal.md](multimodal.md#image-screening).
 - Callers accept the image processing notice first
   (`POST /api/v1/vision/consent`). Adding a model with vision to a chain,
   changing the Reviewer's models, or changing `IMAGE_NOTICE_EXTRA`, makes a
-  new notice version that callers must accept again. So does upgrading to
-  the version whose notice names the Reviewer and later runs: runs with
-  images answer `428 consent_required` until each caller accepts it.
+  new notice version that callers must accept again. So does upgrading to a
+  version whose notice says more (the Reviewer and later runs, then the
+  screening): runs with images answer `428 consent_required` until each caller
+  accepts it.
 - In a run with images, and in every later run of its conversation, tool
   calls wait for approval even when the tools file says `false`, except
   reads declared with `"read_risk": "low"`. Before turning the flag on (or

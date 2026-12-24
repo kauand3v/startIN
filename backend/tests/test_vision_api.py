@@ -526,6 +526,7 @@ def clean_env(monkeypatch, tmp_path):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("MEDIA_TMP_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("IMAGE_SCREENING", "off")  # see tests/test_screening_api.py
     return monkeypatch
 
 

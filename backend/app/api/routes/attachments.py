@@ -13,7 +13,10 @@ not exist.
 
   The image is decoded, stripped of its metadata (EXIF and GPS included),
   reduced to ``IMAGE_MAX_SIDE`` and encoded again; only that version is
-  kept, for ``ATTACHMENTS_RETENTION_DAYS`` (7 by default).
+  kept, for ``ATTACHMENTS_RETENTION_DAYS`` (7 by default). With
+  ``IMAGE_INPUT_ENABLED`` and ``IMAGE_SCREENING``, its text is also read on
+  this server and checked (:mod:`app.multimodal.screening`): ``screening``
+  says whether runs may use it. A blocked image is kept like any other.
 - ``GET /api/v1/attachments`` and ``GET /api/v1/attachments/{id}``
   (``attachments:read``): metadata.
 - ``GET /api/v1/attachments/{id}/content`` (``attachments:read``): the
@@ -21,15 +24,15 @@ not exist.
 - ``DELETE /api/v1/attachments/{id}`` (``attachments:write``): delete it now.
 
 Nothing here sends an image to a model (Phase 7.2b). Audit entries
-(``attachment.uploaded``, ``attachment.rejected``, ``attachment.deleted``,
-``attachment.expired``) hold metadata only.
+(``attachment.uploaded``, ``attachment.rejected``, ``attachment.screened``,
+``attachment.deleted``, ``attachment.expired``) hold metadata only.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from pydantic import BaseModel
@@ -64,6 +67,17 @@ def _service(runtime: MultimodalRuntime) -> AttachmentService:
     return runtime.attachments
 
 
+class ScreeningResponse(BaseModel):
+    """What the image screening says of an image (``IMAGE_SCREENING``)."""
+
+    #: ``no_findings``: runs may use the image. ``blocked``: they may not.
+    #: ``pending``: it is screened when a run asks for it (it could not be at
+    #: its upload, or the rules changed since).
+    outcome: Literal["no_findings", "blocked", "pending"]
+    #: The rules that blocked it, never what they matched.
+    rules: tuple[str, ...] = ()
+
+
 class AttachmentResponse(BaseModel):
     id: str
     kind: str
@@ -78,10 +92,20 @@ class AttachmentResponse(BaseModel):
     sha256: str
     created_at: datetime
     expires_at: datetime
+    #: Only when images are screened (``IMAGE_SCREENING``).
+    screening: ScreeningResponse | None = None
 
     @classmethod
-    def of(cls, record: AttachmentRecord) -> AttachmentResponse:
-        return cls.model_validate(record.model_dump(exclude={"tenant_id", "created_by"}))
+    def of(cls, record: AttachmentRecord, service: AttachmentService) -> AttachmentResponse:
+        values = record.model_dump(exclude={"tenant_id", "created_by", "screening"})
+        if service.screener is not None:
+            found = record.screening
+            values["screening"] = (
+                {"outcome": "pending", "rules": ()}
+                if found is None or service.needs_screening(record)
+                else {"outcome": found.outcome, "rules": found.rules}
+            )
+        return cls.model_validate(values)
 
 
 def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
@@ -122,6 +146,7 @@ _CONTENT_HEADERS = {
     "",
     status_code=status.HTTP_201_CREATED,
     response_model=AttachmentResponse,
+    response_model_exclude_unset=True,
     openapi_extra=_UPLOAD_BODY,
     responses=_errors(403, 408, 409, 413, 415, 422, 429, 503),
     dependencies=[Depends(require(Permission.ATTACHMENTS_WRITE))],
@@ -181,12 +206,13 @@ async def upload_attachment(
             "source_height": image.source_height,
         },
     )
-    return AttachmentResponse.of(record)
+    return AttachmentResponse.of(record, service)
 
 
 @router.get(
     "",
     response_model=list[AttachmentResponse],
+    response_model_exclude_unset=True,
     responses=_errors(503),
     dependencies=[Depends(require(Permission.ATTACHMENTS_READ))],
 )
@@ -195,12 +221,14 @@ async def list_attachments(
     limit: int = Query(default=50, ge=1, le=200),
     runtime: MultimodalRuntime = Depends(get_multimodal),  # noqa: B008
 ) -> list[AttachmentResponse]:
-    return [AttachmentResponse.of(r) for r in _service(runtime).list(tenant_id, limit=limit)]
+    service = _service(runtime)
+    return [AttachmentResponse.of(r, service) for r in service.list(tenant_id, limit=limit)]
 
 
 @router.get(
     "/{attachment_id}",
     response_model=AttachmentResponse,
+    response_model_exclude_unset=True,
     responses=_errors(404, 503),
     dependencies=[Depends(require(Permission.ATTACHMENTS_READ))],
 )
@@ -209,7 +237,8 @@ async def get_attachment(
     tenant_id: TenantId,
     runtime: MultimodalRuntime = Depends(get_multimodal),  # noqa: B008
 ) -> AttachmentResponse:
-    return AttachmentResponse.of(_service(runtime).get(tenant_id, attachment_id))
+    service = _service(runtime)
+    return AttachmentResponse.of(service.get(tenant_id, attachment_id), service)
 
 
 @router.get(

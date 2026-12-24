@@ -26,7 +26,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Image screening (IMAGE_INPUT_ENABLED). Exact versions: a new engine or new
+# models (they are inside the rapidocr package) read differently, so measure
+# them first with benchmarks/ocr. Kept images are then screened again.
+ocr = [
+    "onnxruntime==1.32.0",
+    "opencv-python-headless==5.1.0.95",
+    "rapidocr==3.10.1",
+]
 dev = [
+    "koreai-backend[ocr]",
     "pytest>=8.0",
     "httpx>=0.27",
     "ruff>=0.6",

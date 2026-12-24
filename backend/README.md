@@ -18,7 +18,7 @@ GitHub redirects the old URL).
 | | |
 |---|---|
 | **What it is** | A self-hostable orchestration and governance layer between an organisation's people, AI models, knowledge and business systems. Plans work, routes it to specialised agents, grounds answers in tenant documents, holds risky actions for human approval, records every step. |
-| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI; Phase 7.0–7.2b merged and off by default. No release tag yet. See **Roadmap** in the top-level `README.md`. |
+| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI; Phase 7.0–7.2b merged and off by default. No release tag yet. See the [roadmap](../docs/roadmap.md). |
 | **Stack** | Python 3.11+ / FastAPI / Pydantic; SQLite (system of record), Qdrant (vectors), Redis (cache); Ollama, OpenAI, Anthropic, Gemini adapters; Slack; generic REST connectors; gVisor sandbox. |
 | **Interfaces** | REST API (`/docs`), Slack (mentions + approval buttons), Control Center (`frontend/`, backend health only). |
 | **Quality gates** | `pytest`, `ruff`, `eslint`, `tsc`, `vitest` on every PR (`mypy` is not run in CI); Compose stack smoke tests; SBOM + provenance on release images. |
@@ -46,8 +46,13 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8000 --env-file .env
 ```
+
+Put the settings in `backend/.env` first (see
+[Getting started](../docs/getting-started.md#without-docker)), or leave out
+`--env-file .env` to start with the defaults, which serve only `/health`,
+`/ready` and the API page.
 
 Then open <http://localhost:8000/health> or the interactive docs at
 <http://localhost:8000/docs>.
@@ -74,7 +79,7 @@ a fake process, LLMs are scripted, and clocks are controllable.
 |---|---|---|
 | `app/main.py` | Functional | FastAPI app factory (`create_app`) and `app` instance. |
 | `app/api/` | Functional | Routers (`/health`, `/api/v1/runs`, `/audit`, `/usage`, `/conversations`, `/knowledge`, `/tools`, `/approvals`, `/integrations/slack`, `/metrics`, `/audio/*`, `/attachments/*`, `/vision/*` — the last three off by default). Auth, tenant and permission dependencies in `deps.py`. |
-| `app/core/` | Functional | Settings (env vars, `.env`), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness and shutdown (`lifecycle.py`), SQLite backups (`backup.py`). |
+| `app/core/` | Functional | Settings (see [Configuration](#configuration)), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness and shutdown (`lifecycle.py`), SQLite backups (`backup.py`). |
 | `app/core/llm/` | Functional | Model provider abstraction: base interface, Ollama / OpenAI / Anthropic / Google adapters with tool calling, model routes, fallback, circuit breakers (`circuit.py`), embeddings, pricing. |
 | `app/observability/` | Functional | Request middleware (request id, timing, log line), run traces, Prometheus metrics, token and cost ledger (`usage.py`). |
 | `app/agents/` | Functional | Agent interface, LLM specialists, Reviewer, Guardian (rule-based), Browser, registry. |
@@ -84,16 +89,23 @@ a fake process, LLMs are scripted, and clocks are controllable.
 | `app/tools/` | Functional | Tool registry, permissions, approval policy, executor, approvals, REST connectors, tools file, sandbox tool. |
 | `app/integrations/slack/` | Partial | Slack client, tools, mentions, approval buttons, request signature verification. |
 | `app/security/` | Functional | API keys, RBAC (4 fixed roles), tenant permissions, audit log, secret handling, code sandbox, operator CLI (`python -m app.security`). |
-| `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
-| `benchmarks/ocr/` | Not shipped | Comparison of OCR engines for the proposed image screening. Not part of the package or the Docker image. |
+| `app/multimodal/` | Partial (7.0–7.2b, off by default) | Media format validation, temporary storage, speech-to-text interface, consent records, media usage, runtime; image sanitisation and attachments; image input for runs; image screening (`screening.py`, OCR in the separate process of `ocr_worker.py`); startup reconciliation of attachments of deleted conversations. Off by default. No route for Phase 7.0 itself; Phase 7.1–7.2b add `/audio`, `/attachments`, `/vision` behind flags. |
+| `benchmarks/ocr/` | Not shipped | Comparison of OCR engines for the image screening. Not part of the package or the Docker image. |
 
 `tests/test_package_layout.py` keeps that layout in place.
 
 ## Configuration
 
-Environment variables and `.env`. Every secret can also come from a file
+Environment variables. Every secret can also come from a file
 (`<NAME>_FILE`), which suits Docker/Kubernetes secrets; setting both is an
-error.
+error. The complete list is in [docs/configuration.md](../docs/configuration.md).
+
+**Pass a `.env` file with `--env-file`.** Without it, the backend finds a `.env`
+in its working directory but takes only the settings of `app/core/config.py`
+from it: the Core table below, the feature switches except `SANDBOX_ENABLED`,
+`AUTH_MODE`, `RUNS_API_KEY`, `METRICS_TOKEN` and the two run limits. Everything
+else in the file, such as `DEFAULT_MODEL` and provider keys, is ignored without
+a message.
 
 ### Core
 
@@ -241,8 +253,8 @@ What a run does:
    agents, unique ids, no circular deps, ≤ `MAX_PLAN_TASKS`). Invalid plans
    are retried once with the error.
 2. **Dispatch** — a task starts when its deps succeed and receives their
-   outputs as data. Concurrent up to `MAX_PARALLEL_AGENTS`, bounded by
-   `AGENT_TASK_TIMEOUT_SECONDS`.
+   outputs as data. Concurrent up to `MAX_PARALLEL_AGENTS` in the whole
+   process, across all runs, bounded by `AGENT_TASK_TIMEOUT_SECONDS`.
 3. **Aggregate** — leaf task outputs form the result.
 4. **Review** — Reviewer checks the result against the objective
    (`{approved, summary, issues}`). A rejected result still completes.
@@ -286,8 +298,9 @@ they made.
 ## Knowledge and memory (`app/knowledge/`, `app/memory/`)
 
 Off by default. Requires Qdrant + an embedding model.
-Every request names a tenant in `X-Tenant-ID` (1–64 chars: letters, digits,
-`_`, `.`, `-`). Another tenant's data answers `404`.
+In `shared_key` mode every request names a tenant in `X-Tenant-ID` (1–64 chars:
+letters, digits, `_`, `.`, `-`); in `api_keys` mode the tenant comes from the
+key. Another tenant's data answers `404`.
 
 - **`POST /api/v1/knowledge/documents?filename=...`** — PDF, background
   ingestion (extract → chunk → embed → Qdrant → `ready`). Password-protected
@@ -408,8 +421,8 @@ Setup + manifest: `integrations/slack/`. Tools: `slack.post_message`
 in the thread. Approval buttons in `SLACK_APPROVALS_CHANNEL` — only
 `SLACK_APPROVER_IDS` may press. Every inbound request verified by signature
 (≤ 5 min old). The thread hears that a run paused and, once it is decided,
-its result, also after a restart. Known limits: per-agent permissions only (no
-per-tenant tool grants yet); threads are not mapped to conversations.
+its result, also after a restart. Known limits: the whole workspace acts for
+one tenant (`SLACK_TENANT_ID`); threads are not mapped to conversations.
 
 ## Security and observability (`app/security/`, `app/observability/`)
 
@@ -577,13 +590,14 @@ start with a flag on and its requirement off.
 | `MULTIMODAL_ENABLED=true` | `media_consents`, `media_usage`, temp dir, `media_storage` readiness check. No route. | 7.0 |
 | `VOICE_ENABLED=true` | `/api/v1/audio/*` — `/notice`, `/consent`, `/transcriptions`, `/usage`. Transcript returned in response; not persisted, not logged, not cached. Guardian-checks text first (`422 transcript_rejected`). | 7.1 |
 | `ATTACHMENTS_ENABLED=true` | `/api/v1/attachments/*` — upload, list, get metadata, get content, delete. Images decoded, stripped of EXIF/GPS, resized to ≤ 1568 px, re-encoded. Hourly purge of expired attachments, which keeps running (with the reconciliation of deleted conversations) when the flag is off. | 7.2a |
-| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. Tool calls other than low-risk reads wait for approval, also in the conversation's later runs (table `conversation_image_runs`); reviews say `image_content_checked: false`. | 7.2b |
+| `IMAGE_INPUT_ENABLED=true` | `attachments` field on `POST /runs`, `/api/v1/vision/*`. Images labelled `A1`, `A2`… sent inline (base64) only to models the capability table allows; `422 model_lacks_vision` / `428` without consent. Run/conversation/logs/traces keep labels, never images. The text in each image is read on the server (RapidOCR) and checked by the Guardian before any model sees it: `422 image_rejected` on a finding, `503 image_screening_unavailable` when it cannot be done, no override (`IMAGE_SCREENING=off` outside production only). Tool calls other than low-risk reads wait for approval, also in the conversation's later runs (table `conversation_image_runs`); reviews say `image_content_checked: false`. | 7.2b |
 
 Limits: `MEDIA_MAX_ACTIVE`, `AUDIO_MAX_BYTES`, `AUDIO_MIN_SECONDS`,
 `AUDIO_MAX_SECONDS`, `AUDIO_FORMATS`, `STT_MODEL`,
 `STT_FALLBACK_MODELS`, `IMAGE_MAX_BYTES`, `IMAGE_MAX_PIXELS`,
 `IMAGE_MAX_SIDE`, `IMAGE_FORMATS`, `ATTACHMENTS_RETENTION_DAYS`,
-`ATTACHMENTS_MAX_PER_TENANT`, `IMAGE_INPUT_MAX_PER_RUN`. See
+`ATTACHMENTS_MAX_PER_TENANT`, `IMAGE_INPUT_MAX_PER_RUN`,
+`IMAGE_SCREENING_TIMEOUT_SECONDS`, `IMAGE_SCREENING_MEMORY_MB`. See
 `docs/multimodal.md` for full detail and error codes.
 
 ## Health and readiness
@@ -612,9 +626,9 @@ shows error details.
   a person must check. See
   [docs/execution-recovery.md](../docs/execution-recovery.md#what-is-guaranteed).
 - **Interrupted runs are resumed by a person,** not automatically.
-- **Images are not screened.** Text inside an image reaches the model
-  unchecked. The approval rule above limits what follows; it does not detect
-  prompt injection.
+- **Image screening finds what OCR reads.** Credentials and blocked patterns in
+  handwriting, very small or hidden text can pass, and it does not detect
+  prompt injection. The approval rule above limits what follows.
 - **Runs cannot be deleted through the API.** No retention policy.
 - **Knowledge:** PDF only, text layer only, no OCR, no other formats.
   Changing to a different embedding model with different vector size
@@ -640,14 +654,13 @@ shows error details.
 
 | Document | Contents |
 |---|---|
-| `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
+| `../README.md` | Front page of startIN. |
+| `../docs/README.md` | Index of the documentation: architecture, agents, orchestration, governance, API reference, configuration, security. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
 | `../docs/agent-governance.md` | Who each agent is, what it may do, and how to stop it. |
 | `../docs/execution-recovery.md` | Journal of external actions, idempotency, approvals, retries and recovery: states, guarantees, limits. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
-| `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening (not implemented). |
+| `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening, and what the screening finds. |
 | `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |
 | `../integrations/slack/README.md` | Slack app setup and security notes. |
 | `../prototypes/README.md` | Earlier prototypes kept for reference. |
-```
-

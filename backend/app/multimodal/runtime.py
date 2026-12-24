@@ -258,6 +258,8 @@ class MultimodalRuntime:
             await asyncio.wait([self._sweep_round])
         if self.speech is not None:
             await self.speech.aclose()
+        if self.attachments is not None and self.attachments.screener is not None:
+            await self.attachments.screener.aclose()
         try:
             self.temp.clear()
         except OSError as exc:

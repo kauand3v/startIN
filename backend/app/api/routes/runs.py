@@ -182,7 +182,7 @@ async def start_run(
     ):
         raise HTTPException(status.HTTP_403_FORBIDDEN, refused)
     attachments = (
-        resolve_attachments(
+        await resolve_attachments(
             request,
             body.attachments,
             principal=principal,
@@ -338,7 +338,7 @@ async def resume_run(
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if source.attachments:
         try:
-            resolve_attachments(
+            await resolve_attachments(
                 request,
                 [item.id for item in source.attachments],
                 principal=principal,
