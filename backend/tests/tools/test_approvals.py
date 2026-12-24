@@ -10,6 +10,7 @@ from app.tools import (
     ApprovalNotFoundError,
     ApprovalService,
     ApprovalStatus,
+    Effect,
     InMemoryApprovalStore,
     SQLiteApprovalStore,
     ToolAccess,
@@ -59,7 +60,7 @@ def test_approve_runs_the_stored_call_and_records_the_outcome(store):
 
 def test_a_failing_call_ends_failed_with_the_error(store):
     async def refuse(arguments):
-        raise ToolError("HTTP 403 from slack")
+        raise ToolError("HTTP 403 from slack", effect=Effect.NONE)
 
     service, executor, _, _ = setup(store, behaviour=refuse)
     approval_id = request(executor)
@@ -175,8 +176,9 @@ def test_calls_interrupted_by_a_restart_are_marked_failed(store):
     pending = store.get(approval_id)
     running = pending.model_copy(update={"status": ApprovalStatus.APPROVED})
     assert store.replace_if(running, ApprovalStatus.PENDING)
+    assert executor.operations.start(pending.operation_id, actor="agent:analyst")
 
-    assert service.recover() == 1
+    assert executor.recover() == 1
 
     approval = service.get(approval_id, tenant_id="acme")
     assert approval.status is ApprovalStatus.FAILED

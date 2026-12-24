@@ -156,8 +156,11 @@ class KnowledgeAgent(LLMAgent):
         )
 
     async def run(self, task: AgentTask) -> AgentResult:
-        sources = await self.gather_sources(task)
-        result = await self.complete(task, self.build_knowledge_request(task, sources))
+        saved = task.progress.checkpoint if task.progress is not None else None
+        # A task that goes on keeps the passages, and so the labels, it was given.
+        sources = saved.sources if saved is not None else await self.gather_sources(task)
+        request = self.build_knowledge_request(task, sources)
+        result = await self.complete(task, request, sources=sources)
         cited = set(cited_labels(result.output))
         result.citations = [s for s in sources if s.label in cited]
         return result

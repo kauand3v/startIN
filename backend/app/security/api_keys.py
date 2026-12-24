@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import sqlite3
@@ -33,6 +34,8 @@ from app.core.db import SQLiteDatabase
 from app.core.tenancy import validate_tenant_id
 
 from .rbac import DEFAULT_ROLE, Role
+
+logger = logging.getLogger(__name__)
 
 KEY_PATTERN = re.compile(r"^kai_([0-9a-f]{12})_([A-Za-z0-9_-]{32,128})$")
 KEY_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,63}$"
@@ -184,6 +187,22 @@ class APIKeyStore:
     def get(self, key_id: str) -> APIKey | None:
         row = self._db.query_one("SELECT * FROM api_keys WHERE id = ?", (key_id,))
         return _load(row) if row else None
+
+    def refused(self, actor: str) -> str | None:
+        """Why work asked for by ``actor`` (``key:<id>``) may no longer be done,
+        or ``None``. Actors that are not keys cannot be checked here."""
+        kind, _, key_id = actor.partition(":")
+        if kind != "key":
+            return None
+        try:
+            key = self.get(key_id)
+        except Exception:
+            logger.exception("API key could not be read: refusing its work key_id=%s", key_id)
+            return "the API key that asked for it could not be checked"
+        state = key.state(self._clock()) if key is not None else "unknown"
+        if state == "active":
+            return None
+        return f"the API key that asked for it is {state}"
 
     def list(self, *, tenant_id: str | None = None) -> list[APIKey]:
         if tenant_id is None:

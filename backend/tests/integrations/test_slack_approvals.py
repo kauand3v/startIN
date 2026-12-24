@@ -12,6 +12,7 @@ from app.tools import (
     ImageProvenance,
     InMemoryApprovalStore,
     ToolAccess,
+    ToolError,
     use_image_provenance,
 )
 from tests.tools.conftest import Clock, EchoTool, call, context, make_executor
@@ -209,3 +210,44 @@ def test_a_request_without_images_does_not_mention_them(world):
     request(executor)
     (message,) = slack.sent("chat.postMessage")
     assert "image" not in str(message).lower()
+
+
+def test_whoever_asked_is_told_that_someone_else_must_approve(world):
+    slack, service, executor, tool, handler, _ = world
+    service.second_person = True
+    record = asyncio.run(
+        executor.call(
+            call("demo__send", text="hi"),
+            context(tenant_id="acme", requested_by=["slack:U0ALICE"]),
+        )
+    )
+    press(handler, record.approval_id)
+
+    assert tool.calls == []
+    assert service.get(record.approval_id, any_tenant=True).status is ApprovalStatus.PENDING
+    (ephemeral,) = slack.sent("chat.postEphemeral")
+    assert "someone other than who started the run must approve it" in ephemeral["text"]
+
+
+def test_an_action_in_doubt_is_not_shown_as_failed(world):
+    slack, service, executor, tool, handler, _ = world
+
+    async def lost(arguments):
+        raise ToolError("connection lost")
+
+    tool.behaviour = lost
+    approval_id = request(executor)
+    press(handler, approval_id)
+
+    text = slack.sent("chat.update")[0]["blocks"][-1]["elements"][0]["text"]
+    operation_id = service.get(approval_id, any_tenant=True).operation_id
+    assert "Nobody can tell whether it was done" in text and operation_id in text
+
+
+def test_a_withdrawn_request_loses_its_buttons(world):
+    slack, service, executor, tool, handler, _ = world
+    approval_id = request(executor)
+    asyncio.run(service.revoke(approval_id, revoked_by="key:b", reason="<late>", any_tenant=True))
+    (update,) = slack.sent("chat.update")
+    assert "Withdrawn. Nothing was done. Reason: &lt;late&gt;" in str(update["blocks"])
+    assert all(block["type"] != "actions" for block in update["blocks"])

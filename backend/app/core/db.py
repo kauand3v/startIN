@@ -59,16 +59,37 @@ class SQLiteDatabase:
             return self._conn.execute(sql, params).fetchone()
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """Run the statements of the ``with`` block atomically."""
+    def transaction(self, *, durable: bool = False) -> Iterator[None]:
+        """Run the statements of the ``with`` block atomically.
+
+        Inside another transaction the block joins it: it is committed, or
+        undone, with the outer one.
+
+        What is committed survives a crash of the process. A power loss or a
+        crash of the operating system can undo the last commits, because
+        ``synchronous = NORMAL`` does not wait for the disk; with ``durable``
+        this commit does wait (``FULL``), which also writes every earlier
+        commit and costs an fsync.
+        """
         with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
+            if self._conn.in_transaction:
                 yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            self._conn.execute("COMMIT")
+                return
+            if durable:
+                # Has no effect once a transaction is open.
+                self._conn.execute("PRAGMA synchronous = FULL")
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                try:
+                    yield
+                    self._conn.execute("COMMIT")
+                except BaseException:
+                    if self._conn.in_transaction:
+                        self._conn.execute("ROLLBACK")
+                    raise
+            finally:
+                if durable:
+                    self._conn.execute("PRAGMA synchronous = NORMAL")
 
     def close(self) -> None:
         with self._lock:

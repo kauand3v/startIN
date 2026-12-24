@@ -38,7 +38,7 @@ from app.multimodal import AttachmentMaintenance, MultimodalRuntime, install_err
 from app.observability.metrics import Metrics
 from app.observability.middleware import RequestContextMiddleware
 from app.observability.usage import UsageMeter
-from app.orchestration import Orchestrator
+from app.orchestration import Housekeeping, Orchestrator
 from app.security import APIKeyStore, AuditLog, Authenticator
 from app.tools import Tooling
 
@@ -82,6 +82,8 @@ class Services:
     #: or MULTIMODAL_ENABLED off): the hourly cleanup of attachments, whatever
     #: the flags (expiry and deleted conversations). Started with the app.
     attachment_maintenance: AttachmentMaintenance | None = None
+    #: Expires approvals and takes up what waited. Started with the app.
+    housekeeping: Housekeeping | None = None
 
 
 ServicesFactory = Callable[[Settings], Services]
@@ -122,7 +124,13 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     from app.orchestration import OrchestrationSettings, build_orchestrator
     from app.security import SandboxSettings, SQLiteAuditStore
     from app.security.tenants import TenantPermissions
-    from app.tools import SQLiteApprovalStore, ToolsConfig, ToolsSettings, build_tooling
+    from app.tools import (
+        OperationJournal,
+        SQLiteApprovalStore,
+        ToolsConfig,
+        ToolsSettings,
+        build_tooling,
+    )
     from app.tools.sandbox import sandbox_tools
 
     slack_settings = SlackSettings.from_env()
@@ -144,6 +152,11 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     if settings.tools_enabled:
         tools_settings = ToolsSettings.from_env()
         tools_config = ToolsConfig.load(tools_settings.config_path)
+        if tools_settings.approval_second_person and settings.auth_mode != "api_keys":
+            raise ValueError(
+                "TOOL_APPROVAL_SECOND_PERSON requires AUTH_MODE=api_keys: the shared key does "
+                "not say who started a run or who approves"
+            )
 
     llm_settings = LLMSettings.from_env()
     cache_settings = CacheSettings.from_env()
@@ -238,8 +251,12 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             notifier=notifier,
             audit=audit_log,
             metrics=metrics,
+            operations=OperationJournal(db),
         )
-        tooling.approvals.recover()
+        tooling.executor.requester_check = api_keys.refused
+        # What the last process left half done: first the actions, then the
+        # approvals that ran them, then (below) the runs that waited for them.
+        tooling.executor.recover()
 
     orchestrator = build_orchestrator(
         router,
@@ -275,6 +292,8 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     )
     if tooling is not None:
         tooling.executor.agent_policy = governance
+    orchestrator.recover()
+    housekeeping = Housekeeping(orchestrator)
 
     multimodal = None
     attachments_dir = Path(settings.sqlite_path).resolve().parent / "attachments"
@@ -373,6 +392,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         )
 
     async def close() -> None:
+        await housekeeping.aclose()
         await orchestrator.aclose()
         if knowledge_service is not None:
             await knowledge_service.aclose()
@@ -436,6 +456,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         checks=checks,
         multimodal=multimodal,
         attachment_maintenance=attachment_maintenance,
+        housekeeping=housekeeping,
     )
 
 
@@ -494,6 +515,8 @@ def create_app(
         app.state.attachment_maintenance = services.attachment_maintenance
         if services.attachment_maintenance is not None:
             services.attachment_maintenance.start()
+        if services.housekeeping is not None:
+            services.housekeeping.start()
         app.state.readiness_checks = services.checks
         app.state.started = True
         try:

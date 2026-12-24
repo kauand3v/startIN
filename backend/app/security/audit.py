@@ -26,6 +26,9 @@ Recorded actions:
 ``run.limit_exceeded``     a run was stopped by an execution limit
 ``run.cancelled``          someone cancelled a run in progress
 ``run.resumed``            someone resumed a failed run as a new run
+``run.waiting``            a run paused until a person decides (actor
+                           ``system``; details: the operations and why)
+``run.continued``          a paused run went on (actor ``system``)
 ``tool.called``            an agent's tool call was run, refused or held for
                            approval (details: the revision of the agent and,
                            when the agent policy refused it, the code)
@@ -40,6 +43,15 @@ Recorded actions:
                            (``outcome: denied``; details: the code)
 ``approval.approved``      someone approved a held tool call
 ``approval.rejected``      someone rejected a held tool call
+``approval.revoked``       a request was withdrawn, by a person or because its
+                           run ended (actor ``system``)
+``approval.expired``       nobody decided in time (actor ``system``)
+``approval.refused``       someone tried to approve what their own run asked
+                           for (``outcome: denied``, second-person rule)
+``operation.needs_review`` nobody can tell whether an action happened, so a
+                           person must check (``failure``; target: the
+                           operation)
+``operation.resolved``     someone said what became of such an action
 ``document.uploaded``      a document was uploaded
 ``document.deleted``       a document was deleted
 ``conversation.created``   a conversation was created

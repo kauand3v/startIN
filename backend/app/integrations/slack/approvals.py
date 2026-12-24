@@ -21,6 +21,7 @@ from typing import Any
 from app.tools import (
     Approval,
     ApprovalConflictError,
+    ApprovalForbiddenError,
     ApprovalNotFoundError,
     ApprovalService,
 )
@@ -107,6 +108,8 @@ class SlackInteractionHandler:
                 await self.approvals.approve(approval_id, decided_by=decided_by, **scope)
             else:
                 await self.approvals.reject(approval_id, decided_by=decided_by, **scope)
+        except ApprovalForbiddenError as exc:
+            await self._tell(channel, user, f"Nothing done: {exc}.")
         except ApprovalNotFoundError:
             await self._tell(channel, user, "This approval request no longer exists.")
         except ApprovalConflictError as exc:
@@ -118,8 +121,8 @@ class SlackInteractionHandler:
             except SlackError as error:
                 logger.warning("slack approval update failed error=%s", error.code)
 
-    async def _tell(self, channel: str, user: str | None, text: str) -> None:
-        if not user:
+    async def _tell(self, channel: str | None, user: str | None, text: str) -> None:
+        if not channel or not user:
             return
         try:
             await self.client.post_ephemeral(channel, user, text)

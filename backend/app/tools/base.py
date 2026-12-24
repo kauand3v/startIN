@@ -13,6 +13,7 @@ provider APIs do not accept dots in function names.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -73,11 +74,30 @@ class ToolRisk(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
+class Effect(StrEnum):
+    """Whether a call that did not return a result changed the external system."""
+
+    #: Certainly not: the request never left, or the system answered that it refused it.
+    NONE = "none"
+    #: Yes: only what came back could not be used.
+    DONE = "done"
+    #: Nobody can tell from here: no answer, or an answer that does not say.
+    UNKNOWN = "unknown"
+
+
 class ToolError(Exception):
     """The tool ran but could not complete: HTTP error, refused request, bad response.
 
     The message is shown to the model, so it must not contain secrets.
+    ``effect`` says whether the action may have happened anyway. It is only
+    looked at for tools that can write, and whoever raises the error must
+    claim :attr:`Effect.NONE` explicitly: an error nobody classified counts
+    as unknown, and an unknown action is never repeated on its own.
     """
+
+    def __init__(self, message: str, *, effect: Effect = Effect.UNKNOWN):
+        self.effect = effect
+        super().__init__(message)
 
 
 class Tool(ABC):
@@ -100,6 +120,11 @@ class Tool(ABC):
     #: Tenant whose data the tool reaches (e.g. Slack with ``SLACK_TENANT_ID``).
     #: When set, only runs of that tenant may call it; ``None``: any tenant.
     tenant_id: str | None = None
+    #: For how long the external system recognises an idempotency key, in
+    #: seconds: until then the same call can be sent again with the same key
+    #: without a second effect. ``None``: it does not, so a call whose outcome
+    #: is unknown is not sent again.
+    idempotency_window: float | None = None
 
     @property
     def connector(self) -> str:
@@ -116,13 +141,44 @@ class Tool(ABC):
             return ToolRisk.SENSITIVE_READ
         return ToolRisk.UNCLASSIFIED
 
+    @property
+    def can_write(self) -> bool:
+        """Whether a call may change something outside, so must not be repeated."""
+        return self.risk is ToolRisk.WRITE
+
+    def revision(self) -> str:
+        """Fingerprint of what a call of this tool does. Recorded when an
+        approval is asked for: what a person approves must be what runs."""
+        return digest(
+            {"name": self.name, "access": self.access.value, "schema": self.input_schema}
+            | self.target()
+        )
+
+    def target(self) -> dict[str, Any]:
+        """What else decides the effect of a call (e.g. host, method, path). No secrets."""
+        return {}
+
     @abstractmethod
     async def invoke(self, arguments: dict[str, Any]) -> Any:
         """Run the action and return its result."""
 
+    async def perform(self, arguments: dict[str, Any], *, idempotency_key: str) -> Any:
+        """:meth:`invoke` for an action that may only happen once.
+
+        ``idempotency_key`` is the same for every attempt at the same action.
+        Tools with an :attr:`idempotency_window` override this and send it.
+        """
+        return await self.invoke(arguments)
+
     async def aclose(self) -> None:
         """Release network resources. Default: nothing to release."""
         return None
+
+
+def digest(value: Any) -> str:
+    """Short fingerprint of a JSON value, whatever the order of its keys."""
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
 class ToolContext(BaseModel):
@@ -132,18 +188,35 @@ class ToolContext(BaseModel):
     run_id: str | None = None
     task_id: str | None = None
     tenant_id: str | None = None
+    #: The first run of the chain, when the run resumes another one: actions
+    #: are recorded under it, so every resumption finds them.
+    origin_run_id: str | None = None
+    #: Which call of the task this is, counted from 0. Together with the run
+    #: and the task it names the action, however often the call is made again.
+    #: ``None``: the caller does not keep count, so every call is a new action.
+    sequence: int | None = None
+    #: Who asked for the work: whoever started the run, and resumed it.
+    requested_by: list[str] = Field(default_factory=list)
 
 
 class ToolCallStatus(StrEnum):
     #: The tool ran and returned a result.
     EXECUTED = "executed"
-    #: The tool ran (or started) and failed; the action may or may not have happened.
+    #: The tool ran (or started) and failed. A tool that can write did not do
+    #: its action (otherwise the call is ``unknown``).
     FAILED = "failed"
     #: The call was refused before running: unknown or not permitted tool,
     #: invalid arguments, blocked by the Guardian, call limit reached.
     DENIED = "denied"
     #: Not run: held until a human approves it (see ``approval_id``).
     PENDING_APPROVAL = "pending_approval"
+    #: Sent, and nobody can tell whether the action happened: a person must
+    #: check (see ``operation_id``). It is not sent again meanwhile.
+    UNKNOWN = "unknown"
+
+
+#: The call has not got its outcome yet: a person has to act first.
+UNSETTLED = frozenset({ToolCallStatus.PENDING_APPROVAL, ToolCallStatus.UNKNOWN})
 
 
 def _now() -> datetime:
@@ -168,6 +241,11 @@ class ToolCallRecord(BaseModel):
     #: (see :data:`app.governance.DENIAL_CODES`).
     denied_by: str | None = None
     approval_id: str | None = None
+    #: The action in the operations journal (see :mod:`app.tools.operations`):
+    #: every call that can write or that a person had to approve.
+    operation_id: str | None = None
+    #: Made by an earlier run that this one resumes: not made again.
+    reused: bool = False
     started_at: datetime = Field(default_factory=_now)
     finished_at: datetime | None = None
 
@@ -179,6 +257,11 @@ class ToolCallRecord(BaseModel):
             payload["note"] = (
                 "Held for human approval. The action has NOT been done. Do not claim it was "
                 "done; say that it awaits approval."
+            )
+        if self.status is ToolCallStatus.UNKNOWN:
+            payload["note"] = (
+                "It is not known whether the action happened. Do NOT call the tool again for "
+                "it and do not claim it was done; say that a person must check it."
             )
         if self.result is not None:
             payload["result"] = self.result

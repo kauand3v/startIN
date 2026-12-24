@@ -222,7 +222,7 @@ def test_runs_record_tool_calls_and_approval_requests():
 
     run = asyncio.run(orch.run("Find Acme and e-mail them", agent="analyst", tenant_id="acme"))
 
-    assert run.status is RunStatus.COMPLETED
+    assert run.status is RunStatus.WAITING and send.calls == []
     calls = run.tasks[0].tool_calls
     assert [c.status for c in calls] == [ToolCallStatus.EXECUTED, ToolCallStatus.PENDING_APPROVAL]
     assert run.approval_requests == [calls[1].approval_id]

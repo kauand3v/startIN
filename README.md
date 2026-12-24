@@ -149,7 +149,7 @@ Write actions that agents request, such as posting to Slack or updating a CRM re
 - Per-tenant API keys, roles, tenant permissions and an audit log.
 - Agent identity and permissions: an optional registry with owner, version, data scope, tool grants, argument limits and expiry, plus suspension of an agent at once.
 - Traces, metrics, and token and cost accounting.
-- Cancel and resume for runs, automatic retries after provider outages, and graceful shutdown.
+- Runs that pause for a human decision and go on by themselves, cancel and resume without repeating an action, automatic retries after provider outages, and graceful shutdown.
 - Online SQLite backups, production Compose stack and release pipeline.
 - Multimodal input, each part off by default: audio transcription, sanitised image attachments with a retention period, and images given to the agents' models after the caller accepts a processing notice.
 
@@ -255,7 +255,7 @@ Signed Slack requests skip API-key authentication. Each one is verified against 
 |---|---|---|
 | **Application factory** | `app/main.py` | Builds the FastAPI app and wires services according to feature flags. Mounts routers only when their feature is enabled, and manages startup, draining and shutdown. |
 | **API layer** | `app/api/` | REST routers, authentication and tenant dependencies, and permission checks on every route (`deps.py`). |
-| **Orchestration** | `app/orchestration/` | Planner and plan validation, the run engine (dispatch, concurrency, timeouts, retries, cancel and resume, budgets), and run and task state with checked transitions. |
+| **Orchestration** | `app/orchestration/` | Planner and plan validation, the run engine (dispatch, concurrency, timeouts, retries, waiting for a person, cancel and resume, budgets), and run and task state with checked transitions. |
 | **Agents** | `app/agents/` | The agent execution interface, LLM-backed specialists, the Knowledge-enabled Researcher, the Browser agent, the Reviewer, the Guardian and the registry. |
 | **Model layer** | `app/core/llm/` | Provider adapters (Ollama, OpenAI, Anthropic, Google), the neutral chat and tool-calling types, routing, fallback, circuit breakers, embeddings and the price table. |
 | **Knowledge** | `app/knowledge/` | PDF extraction, chunking, the Qdrant vector store, background ingestion, retrieval and citation numbering. |
@@ -327,7 +327,7 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-Tasks move from `pending` to `running`, and then to `succeeded` or `failed`. A task is `skipped` when a task it depends on did not succeed. A `failed` or `cancelled` run that got as far as a plan can be **resumed** as a new run that reuses the tasks that succeeded. Tasks that did not succeed run again from the start, **including tool calls they had already made** (see [Limitations](#architectural)).
+Tasks move from `pending` to `running`, and then to `succeeded` or `failed`. A task whose tool call needs a person is `waiting`; when no other task can go on, so is the run, and it goes on by itself once the call is settled. A task is `skipped` when a task it depends on did not succeed. A `failed` or `cancelled` run that got as far as a plan can be **resumed** as a new run that reuses the tasks that succeeded. A task that was calling tools goes on from its last call and never repeats an action that was done; the others start over. See [Execution, approvals and recovery](docs/execution-recovery.md).
 
 ### How the components interact
 
@@ -388,8 +388,9 @@ Each capability is classified by what the code does today:
 | Result review by the Reviewer agent | **Functional** | Structured verdict. A rejected result still completes, with the verdict attached. |
 | Guardian policy checks | **Functional** | Rule-based with no model call. Covers objectives, outputs, tool data and cited passages. |
 | Browser agent (web data extraction) | **Partial** | Static HTML and plain text from allowlisted domains only. No JavaScript rendering. |
-| Task retries after provider outages | **Functional** | Never after a tool call or approval request, so an action is never repeated. |
-| Cancel and resume runs | **Partial** | Resume reuses the tasks that succeeded. A task that failed after a tool call makes that call again. |
+| Task retries after provider outages | **Functional** | A task that had called tools goes on from its last call, so an action is not repeated. |
+| Cancel and resume runs | **Functional** | Resume reuses the tasks that succeeded and goes on from the last tool call of the others. An action whose outcome is unknown waits for a person instead of being sent again. |
+| Journal of external actions (`/api/v1/operations`) | **Functional** | Every write is recorded before it is sent. At most once for services without idempotency keys. Not exactly once: see [the guarantees](docs/execution-recovery.md#what-is-guaranteed). |
 | Run time limit and token budget | **Functional** | `RUN_TIMEOUT_SECONDS`, `RUN_MAX_TOKENS`. |
 | Streaming of results | **Planned** | Clients poll today. |
 
@@ -402,7 +403,7 @@ Each capability is classified by what the code does today:
 | Retrieval for the Researcher, with citations | **Functional** | `[S1]` labels, consistent across all agents of a run, and checked by the Reviewer. |
 | Search API | **Functional** | `POST /api/v1/knowledge/search`. |
 | Conversation memory | **Functional** | Recent messages are given to the Planner and agents. |
-| Task memory (runs persisted across restarts) | **Partial** | Runs interrupted by a restart are marked failed. They can be resumed after a graceful shutdown, but not after a crash, because the plan of a run in progress is not saved until it ends. |
+| Task memory (runs persisted across restarts) | **Functional** | A run that waits for a person still waits after a restart. A run that was working is marked failed and can be resumed, also after a crash, but not automatically. |
 | Other document formats, OCR, Graph RAG, episodic memory | **Planned** | |
 
 ### Tools and integrations
@@ -410,7 +411,7 @@ Each capability is classified by what the code does today:
 | Capability | Status | Notes |
 |---|---|---|
 | Controlled tool registry and executor | **Functional** | Deny by default, JSON Schema validation, time limits, result size caps. |
-| Human approval of write actions (API) | **Functional** | Compare-and-set decisions, so the tool runs once. Requests expire. |
+| Human approval of write actions (API) | **Functional** | Compare-and-set decisions, so the tool runs once. The run waits and goes on with the outcome. Requests expire and can be revoked. Every permission is checked again when the call runs. |
 | Mandatory approval in runs that involve images | **Functional** | Every write, sensitive read and unclassified tool, in the run and in its conversation's later runs. The tools file cannot turn it off. Requests say that images are involved. |
 | Generic REST connectors (declared in a tools file) | **Partial** | Works with any REST API declared in the tools file. No vendor-specific connectors. |
 | Slack: tools, mentions that start runs, approval buttons | **Partial** | One workspace per tenant. Slack users are not mapped to roles. Threads are not mapped to conversations. |
@@ -529,7 +530,7 @@ With `IMAGE_INPUT_ENABLED=true`, a run may name image attachments, uploaded befo
 | Kind | Behaviour |
 |---|---|
 | **Conversation memory** (`MEMORY_ENABLED`) | A run started with a `conversation_id` gives the Planner and every agent the conversation's last `MEMORY_HISTORY_MESSAGES` messages (default 10), within `MEMORY_HISTORY_MAX_CHARS` (default 12,000), with citation labels removed. Follow-up questions therefore work. A completed run appends its objective and its result, with citations. Failed runs are not appended. |
-| **Task memory** (`MEMORY_ENABLED`) | Every run is written to SQLite when it starts and when it finishes. The record includes the plan, tasks, outputs, citations, review and usage. Runs survive restarts. A run that was active when the process stopped is marked failed at the next start. After a graceful shutdown it can be resumed. After a crash it cannot, because its plan was not saved yet: start it again. |
+| **Task memory** (`MEMORY_ENABLED`) | Every run is written to SQLite when it starts and at every change of its tasks. The record includes the plan, tasks, outputs, citations, review and usage. Runs survive restarts. A run that waits for a person still waits at the next start. A run that was working when the process stopped is marked failed and can be resumed, unless it stopped before it had a plan. |
 | **Without memory** | Runs live in process memory and are lost on restart. |
 | **Document knowledge** (`KNOWLEDGE_ENABLED`) | Long-term, tenant-scoped knowledge from uploaded PDFs, retrieved by the Researcher (see [Data and storage](#data-and-storage)). |
 
@@ -565,8 +566,8 @@ flowchart TD
 - **Grants.** The tools file maps each agent to tool names or `<connector>.*`. An agent without a grant has no tools. An optional tenant permissions file further narrows which agents and tools each tenant's runs may use.
 - **Agent registry.** An optional file (`AGENT_REGISTRY_PATH`) says who each agent is and narrows what it may do: its environments, its data scope, the riskiest class of tool it may call, its tools, the values of their arguments, and until when. An agent that is not in the file does not run. It never lifts an approval or a Guardian check. See [docs/agent-governance.md](docs/agent-governance.md).
 - **Suspension.** An administrator can stop an agent for the tenant, and the operator for everyone. It counts from the next check on, in runs already in progress too.
-- **Approvals.** `write` tools need approval by default and `read` tools do not. Each tool can override this, except in runs that involve images, where only reads declared low risk (`"read_risk": "low"`) may run without approval. Runs never wait for a decision: the run finishes and reports that the action is pending. Approving runs the stored call once, even if two approvers act at the same time.
-- **Records.** Each task records every call: the tool, its arguments, its status (`executed`, `failed`, `denied` or `pending_approval`), and the result or error. The run lists the ids of its approval requests.
+- **Approvals.** `write` tools need approval by default and `read` tools do not. Each tool can override this, except in runs that involve images, where only reads declared low risk (`"read_risk": "low"`) may run without approval. The run waits (`waiting`) and goes on by itself with the outcome. Approving runs the stored call once, even if two approvers act at the same time, after every permission is checked again.
+- **Records.** Each task records every call: the tool, its arguments, its status (`executed`, `failed`, `denied`, `pending_approval` or `unknown`), and the result or error. The run lists the ids of its approval requests.
 
 ### Model routing and resilience
 
@@ -687,7 +688,7 @@ Each role includes the permissions of the roles above it in the table:
 | `GET` | `/api/v1/runs/{run_id}` | `runs:read` | Run state, output, citations, review, usage and cost. |
 | `GET` | `/api/v1/runs/{run_id}/trace` | `runs:read` | Execution trace spans. |
 | `POST` | `/api/v1/runs/{run_id}/cancel` | `runs:write` | Stop a run in progress. |
-| `POST` | `/api/v1/runs/{run_id}/resume` | `runs:write` | Start a new run from a failed or cancelled one. Returns `202`. |
+| `POST` | `/api/v1/runs/{run_id}/resume` | `runs:write` | Start a new run from a failed or cancelled one, without repeating what it did. Returns `202`. |
 | `GET` | `/api/v1/audit` | `audit:read` | Audit events of the tenant (`action`, `since`, `limit` up to 500). |
 | `GET` | `/api/v1/usage` | `usage:read` | Calls, tokens and cost (`group_by` = `model`, `day`, `run` or `agent`; `since`, `until`). |
 | `GET` | `/api/v1/agents` | `agents:read` | The agents the tenant may use: registration, status and tools. |
@@ -708,6 +709,10 @@ Each role includes the permissions of the roles above it in the table:
 | `GET` | `/api/v1/approvals/{approval_id}` | `tools:read` | One approval request. |
 | `POST` | `/api/v1/approvals/{approval_id}/approve` | `approvals:decide` | Approve the request and execute the tool. |
 | `POST` | `/api/v1/approvals/{approval_id}/reject` | `approvals:decide` | Reject the request, with an optional `reason`. |
+| `POST` | `/api/v1/approvals/{approval_id}/revoke` | `approvals:decide` | Withdraw a pending request, with an optional `reason`. |
+| `GET` | `/api/v1/operations` | `tools:read` | External actions and how they ended (`status`, `run_id`, `limit`). |
+| `GET` | `/api/v1/operations/{operation_id}` | `tools:read` | One action, with every change of its state. |
+| `POST` | `/api/v1/operations/{operation_id}/resolve` | `approvals:decide` | Say whether an action in doubt happened (`done` or `not_done`). Sends nothing. |
 | `POST` | `/api/v1/integrations/slack/events` | Slack signature | Slack Events API (mentions). |
 | `POST` | `/api/v1/integrations/slack/interactions` | Slack signature | Slack approval buttons. |
 | `GET` | `/metrics` | `Bearer <METRICS_TOKEN>` | Prometheus metrics. |
@@ -824,7 +829,7 @@ Errors use FastAPI's standard body: `{"detail": "<message>"}`. Request validatio
 | `401` | Missing, unknown, revoked or expired API key (with `WWW-Authenticate: Bearer`). Also an invalid metrics token or an invalid or stale Slack signature. |
 | `403` | The key acts for another tenant, the role lacks the permission, or the named agent is not available for the tenant, is suspended, or is not allowed to run by the agent registry. |
 | `404` | Resource not found. Another tenant's resources also return `404`, as if they did not exist. Also returned for features that are not configured. |
-| `409` | Cancelling a finished run, resuming a run that cannot be resumed, deciding an approval that is no longer pending, reinstating an agent the tenant did not suspend, or a document in a state that does not allow the operation. |
+| `409` | Cancelling a finished run, resuming a run that cannot be resumed, deciding an approval that is no longer pending, resolving an action that is not in doubt, reinstating an agent the tenant did not suspend, or a document in a state that does not allow the operation. |
 | `413` | PDF larger than `KNOWLEDGE_MAX_UPLOAD_BYTES` (20 MiB by default). |
 | `415` | Upload is not `application/pdf`. |
 | `422` | Invalid request: blank objective, unknown agent, missing `X-Tenant-ID` where one is required, or a schema violation. |
@@ -841,7 +846,7 @@ Every response carries `X-Request-ID` (kept from the request when valid) and `X-
 
 | Store | Technology | What it holds | Durability |
 |---|---|---|---|
-| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `agent_suspensions`, `agent_revisions` (every agent definition the backend was started with), `documents` (registry), `conversations`, `conversation_messages`, `conversation_image_runs` (which runs were given images, no image data), `runs` (task memory). With the multimodal flags: `media_consents`, `media_usage`, `attachments` (metadata, no image data) and `attachment_uses`. | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
+| **System of record** | SQLite at `SQLITE_PATH` (WAL mode) | `api_keys` (SHA-256 hashes), `audit_events`, `llm_usage`, `tool_approvals`, `tool_operations` and `tool_operation_events` (the journal of external actions), `agent_suspensions`, `agent_revisions` (every agent definition the backend was started with), `documents` (registry), `conversations`, `conversation_messages`, `conversation_image_runs` (which runs were given images, no image data), `runs` and `run_checkpoints` (task memory). With the multimodal flags: `media_consents`, `media_usage`, `attachments` (metadata, no image data) and `attachment_uses`. | Durable. Opened whenever the runs API is on. Each store creates its tables when its feature is enabled. Back it up with `python -m app.core.backup`. |
 | **Vector store** | Qdrant (REST) | One collection shared by all tenants (`koreai_chunks` by default). Cosine distance. Each payload holds the tenant, document, file name, page, text and embedding model. Keyword indexes on `tenant_id` (marked `is_tenant`) and `document_id`. | Rebuildable by uploading the documents again. Only used with `KNOWLEDGE_ENABLED`. |
 | **Cache** | Redis (`CACHE_BACKEND=redis`) or in-process LRU (`memory`) | Embeddings, cached for 7 days by default. Complete chat answers only when `LLM_CACHE_TTL_SECONDS` is above 0. | Ephemeral. Redis keeps nothing on disk in either Compose stack. |
 | **Image attachments** | Files at `ATTACHMENTS_DIR/<tenant>/<id>` (`/data/attachments` in the production stack), private to the backend user | Sanitised copies of uploaded images (`ATTACHMENTS_ENABLED`). | Kept `ATTACHMENTS_RETENTION_DAYS` (7 by default), or until deleted. **Not** in the SQLite backup, which holds their rows only. |
@@ -945,6 +950,7 @@ Before audio or images are sent to an external provider, the caller must accept 
 - Write actions are held as approval requests by default. Only roles with `approvals:decide`, or the Slack users listed in `SLACK_APPROVER_IDS`, can decide them.
 - In a run given images, and in every other run of its conversation, writes, sensitive reads and unclassified tools are always held, whatever the tools file says. Only the server's code and the tools file classify a tool; one nobody classified is held. The conversation is marked before the run starts, and the mark outlives the images.
 - Decisions are compare-and-set and audited. Requests expire after `TOOL_APPROVAL_TTL_SECONDS` (24 hours by default).
+- An approval is not a permission: the agent, its grants, the tenant, the requester's key, the arguments and the Guardian are checked again right before the call runs. See [Execution, approvals and recovery](docs/execution-recovery.md).
 
 ### Outbound network controls
 
@@ -983,7 +989,7 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 
 ### Auditability and observability
 
-- **Audit log.** An append-only log in SQLite, also emitted as JSON lines on the `koreai.audit` logger. It records authentication failures, refusals, runs created, cancelled and resumed, limits hit, tool calls, approval decisions, document and conversation changes, API key changes, agent registrations, suspensions and refusals and, with the multimodal flags, consent, transcription, attachment uploads, uses, deletions, expiry and reconciliation. Each event records the actor, tenant, outcome and request id. Objectives, tool arguments, results, document text, media, transcripts and file names are never stored in it.
+- **Audit log.** An append-only log in SQLite, also emitted as JSON lines on the `koreai.audit` logger. It records authentication failures, refusals, runs created, paused, continued, cancelled and resumed, limits hit, tool calls, approval decisions, actions in doubt and what a person said of them, document and conversation changes, API key changes, agent registrations, suspensions and refusals and, with the multimodal flags, consent, transcription, attachment uploads, uses, deletions, expiry and reconciliation. Each event records the actor, tenant, outcome and request id. Objectives, tool arguments, results, document text, media, transcripts and file names are never stored in it.
 - **Traces.** Every run records spans for planning, tasks, each LLM call (provider, model, attempt, fallback and tokens), tool calls, document searches and the review.
 - **Metrics.** Prometheus metrics are protected by their own bearer token. Metric labels never contain tenant ids, run ids or user input.
 
@@ -1002,7 +1008,7 @@ startIN does **not** yet implement request rate limiting (requests per time wind
 - Image input (7.2b, off by default) widens this: text inside an image is not checked by the Guardian, and the Reviewer cannot see the images it reviews a result about. Mandatory approval limits what follows; it does not detect an injected instruction.
 - Image decoding (Pillow, restricted to the PNG, JPEG, WebP and GIF decoders, with a pixel limit) runs inside the backend process, not in the sandbox.
 - With the shared key, approval decisions record `shared-key`, which does not identify a person.
-- **No separation of duties.** Whoever starts a run can also approve the actions it asks for, if their role may decide approvals.
+- **Separation of duties is off by default.** Whoever starts a run can also approve the actions it asks for, if their role may decide approvals, unless `TOOL_APPROVAL_SECOND_PERSON=true` (needs `AUTH_MODE=api_keys`). The same person with an API key and a Slack account counts as two.
 - **Tool arguments and results are kept in clear**, except what the Guardian withholds, in the run and in its approval requests, and every role of the tenant can read them. Arguments that do not match the tool's schema are kept without the Guardian's check, which comes after it.
 - The audit log is append-only by convention: nothing in the code changes it, but it has no tamper evidence, and an event that cannot be written is logged and does not stop the action.
 - The agent registry's data scope limits which sources an agent is given, not where the information goes afterwards. The Planner and the Reviewer are not covered by the registry.
@@ -1070,7 +1076,7 @@ startIN/
 |---|---|
 | `backend/app/main.py` | Shows exactly which services exist for a given configuration, and how they are connected. |
 | `backend/app/api/deps.py` | Where authentication, tenant resolution and permission checks are enforced. |
-| `backend/app/orchestration/engine.py` | The run engine: planning, dispatch, limits, retries, cancel and resume. |
+| `backend/app/orchestration/engine.py` | The run engine: planning, dispatch, limits, retries, waiting for a person, cancel and resume. |
 | `backend/app/tools/executor.py` | The governance boundary for every tool call. |
 | `backend/app/governance/service.py` | Whether an agent may work, call a tool or read a data source, now. |
 | `backend/app/agents/guardian.py` | Policy and credential detection rules. |
@@ -1252,6 +1258,8 @@ The backend reads environment variables, plus an optional `.env` file in the dir
 | `TOOLS_CONFIG_PATH` | Tools file | `tools.json` |
 | `TOOL_TIMEOUT_SECONDS` / `TOOL_MAX_CALLS_PER_TASK` / `TOOL_MAX_RESULT_CHARS` | Tool limits | `30` / `5` / `8000` |
 | `TOOL_APPROVAL_TTL_SECONDS` | Lifetime of an approval request | `86400` |
+| `TOOL_APPROVAL_SECOND_PERSON` | Whoever started or resumed a run cannot approve what it asks for (needs `AUTH_MODE=api_keys`) | `false` |
+| `TOOL_IDEMPOTENT_ATTEMPTS` | Most times one action is sent to a service that recognises its idempotency key | `3` |
 | `SLACK_BOT_TOKEN` / `SLACK_SIGNING_SECRET` | Slack credentials | none |
 | `SLACK_ALLOWED_CHANNELS` | Channel ids (optionally `id:name`) the app may use | none |
 | `SLACK_EVENTS_ENABLED` / `SLACK_TENANT_ID` | Mentions start runs / tenant of the workspace | `false` / none |
@@ -1372,7 +1380,7 @@ curl localhost:8000/api/v1/tools "${H[@]}"                                      
 curl -X POST localhost:8000/api/v1/runs "${H[@]}" -H 'Content-Type: application/json' \
   -d '{"objective": "Add a note to the Acme contact: proposal sent today"}'
 curl "localhost:8000/api/v1/approvals?status=pending" "${H[@]}"                   # the held write action
-curl -X POST localhost:8000/api/v1/approvals/<approval id>/approve "${H[@]}"      # executes it once
+curl -X POST localhost:8000/api/v1/approvals/<approval id>/approve "${H[@]}"      # executes it once; the run goes on
 ```
 
 ### Say who each agent is, and stop one
@@ -1480,7 +1488,8 @@ npm run build
   - a planned run that makes a tool call, which is held for approval and then approved;
   - cost, trace, audit and metrics;
   - a retried provider outage;
-  - cancel and resume.
+  - cancel and resume;
+  - the server killed while a run waits, while an action is being sent and after it was sent (`tests/e2e/test_crash_recovery.py`).
 - **Agent governance.** Unit tests of the registry file and of every decision, tests of the tool executor and of the engine under a policy (including attempts to get around it: other argument types, lists, held calls approved after a suspension, an unreadable policy), the API with two tenants, the CLI, and `tests/e2e/test_agent_governance.py`, which suspends an agent from another process while the real server waits for a model.
 - **Stack smoke tests.**
   - `infrastructure/compose/smoke-test.sh` starts the development stack and checks health, readiness, authentication and roles over HTTP.
@@ -1625,7 +1634,7 @@ Phase 7 is delivered in stages, in this order. Each stage has its own acceptance
 - **Scale.** PostgreSQL persistence, multiple backend replicas, and run coordination outside the process.
 - **Access.** Request rate limiting, an API gateway, streaming responses and a WebSocket interface.
 - **Identity.** User accounts and single sign-on, custom roles, and key management over HTTP.
-- **Governance.** In this order: continuing a run after an approval without repeating an action, budgets that stop spending, an evaluation framework for agents, and workflow templates. Agent identity and permissions, the first step, are [delivered](docs/agent-governance.md).
+- **Governance.** In this order: budgets that stop spending, an evaluation framework for agents, and workflow templates. [Agent identity and permissions](docs/agent-governance.md) and [continuing a run after an approval without repeating an action](docs/execution-recovery.md) are delivered.
 - **Knowledge.** OCR, more document formats, Graph RAG, episodic memory, and retention policies.
 - **Ecosystem.** Database tools, vendor-specific connectors, a marketplace for agents and tools, and third-party agent integrations.
 - **Product surface.** Control Center screens for runs, documents, approvals and usage. JavaScript rendering for the Browser agent. Trace export through OpenTelemetry.
@@ -1641,9 +1650,9 @@ Planned items are not commitments to dates. Nothing in this list should be read 
 - **Single process per database.** Run state, cancellation, recovery, circuit breakers and metrics live in one backend process. Horizontal scaling requires PostgreSQL persistence, which is planned.
 - **SQLite as the system of record.** It is suitable for one writer process and moderate load. PostgreSQL appears in the development stack but is not used.
 - **Polling, not streaming.** Clients poll runs. There is no streaming and no WebSocket interface.
-- **Approvals do not resume runs.** A run finishes and reports the held action. The approval carries the outcome of the action, and the run does not continue.
-- **Resuming can repeat an action.** A resumed run starts the tasks that did not succeed from the beginning. If such a task had already called a tool, the tool is called again. Automatic retries do not have this problem. Check the failed run's tool calls before resuming it.
-- **A crash loses the plan of runs in progress.** After a graceful shutdown an interrupted run can be resumed. After a crash it can only be started again.
+- **External actions are not exactly once.** An action is sent at most once to a service without idempotency keys. When nobody can tell whether it happened, a person has to check. See [the guarantees](docs/execution-recovery.md#what-is-guaranteed).
+- **Resuming repeats reads.** A resumed run does not repeat an action, but it can read again what the interrupted step had read.
+- **Interrupted runs are not resumed automatically.** A run that was working when the server stopped is marked failed until someone resumes it. One that stopped before it had a plan can only be started again.
 - **Runs cannot be deleted** through the API, and there is no retention policy for them (only image attachments have one).
 
 ### Technical

@@ -3,14 +3,18 @@
 For an ``app_mention`` event in one of ``SLACK_ALLOWED_CHANNELS``, the
 handler removes the mention, starts a run with the rest of the message as
 the objective (for ``SLACK_TENANT_ID``, if set), acknowledges in the thread
-and posts the result there when the run finishes. The objective goes
+and posts the result there when the run finishes, or says that it paused
+for a person. Where to answer is kept with the run, so the answer still
+arrives when the server restarted meanwhile (with ``MEMORY_ENABLED``). The
+objective goes
 through the same checks as any other (Guardian, ``RUNS_API_MAX_ACTIVE``,
 ``RUNS_MAX_ACTIVE_PER_TENANT``), and the run records the Slack user who
 started it (``created_by: slack:<user id>``).
 
 Ignored: other event types, messages from bots (including this app),
 edits and other subtypes, channels outside the allowlist, and events
-already handled (Slack retries deliveries).
+already handled (Slack retries deliveries; the run also records the event
+that started it, so a delivery repeated after a restart starts nothing).
 """
 
 from __future__ import annotations
@@ -27,6 +31,9 @@ from .config import SlackSettings
 from .messages import run_reply
 
 logger = logging.getLogger(__name__)
+
+#: ``Run.reply_to["kind"]`` of the runs this module answers.
+REPLY_KIND = "slack"
 
 _MENTION = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
 HELP_TEXT = (
@@ -53,6 +60,7 @@ class SlackEventHandler:
         self.max_active_runs_per_tenant = max_active_runs_per_tenant
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._remember = remember_events
+        orchestrator.add_listener(self._answer)
 
     def _first_time(self, event_id: str | None) -> bool:
         if not event_id:
@@ -63,6 +71,12 @@ class SlackEventHandler:
         while len(self._seen) > self._remember:
             self._seen.popitem(last=False)
         return True
+
+    async def _answer(self, run: Run) -> None:
+        """Post the result of a run started from Slack, or that it paused."""
+        to = run.reply_to or {}
+        if to.get("kind") == REPLY_KIND and to.get("channel"):
+            await self._say(to["channel"], to.get("thread_ts"), run_reply(run))
 
     async def process(self, payload: dict[str, Any]) -> None:
         """Handle one ``event_callback`` payload (already verified)."""
@@ -98,22 +112,28 @@ class SlackEventHandler:
             await self._say(channel, thread_ts, BUSY_TEXT)
             return
 
-        async def reply(run: Run) -> None:
-            await self._say(channel, thread_ts, run_reply(run))
-
+        event_id = payload.get("event_id")
+        request_key = f"slack:{event_id}" if event_id else None
+        if request_key and self.orchestrator.store.find_request(request_key) is not None:
+            logger.info("slack event already handled event_id=%s", event_id)
+            return
+        reply_to = {"kind": REPLY_KIND, "channel": channel}
+        if thread_ts:
+            reply_to["thread_ts"] = str(thread_ts)
         try:
             run = self.orchestrator.submit(
                 objective,
                 tenant_id=self.settings.tenant_id,
-                on_finish=reply,
                 actor=f"slack:{user}",
+                reply_to=reply_to,
+                request_key=request_key,
             )
         except ValueError as exc:
             await self._say(channel, thread_ts, f"Could not start a run: {exc}")
             return
         logger.info("slack run started run_id=%s channel=%s user=%s", run.id, channel, user)
         if run.finished:  # blocked by the Guardian before it started
-            await reply(run)
+            await self._answer(run)
         else:
             await self._say(channel, thread_ts, f"Working on it. _Run `{run.id}`_")
 

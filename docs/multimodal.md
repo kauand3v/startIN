@@ -746,9 +746,10 @@ that the server classifies as low risk:
   part in a run with images; in a conversation with image history it fetches
   only the URLs written in the user's objective.
 - **The Researcher's search** of the tenant's own documents stays automatic.
-- **Approvals work as before.** The held call is stored, the run finishes
-  and is not resumed. The result of a held read is in the approval, and does
-  not reach the model that asked for it.
+- **The run waits, as for any approval**, and goes on once the call is decided
+  (see [Human approval](execution-recovery.md#human-approval)). Its images are
+  read again then, so they must still exist, and the consent must still stand.
+  The result of a held read reaches the approver and the model that asked.
 
 **How the conversation is marked.** `conversation_image_runs` (SQLite) names
 each run of a conversation that was given images (`attached`) and the runs
@@ -1003,12 +1004,10 @@ before the call; `IMAGE_INPUT_MAX_PER_RUN` and `IMAGE_MAX_SIDE` bound it.
 - An approver sees that images are involved, not what they show.
 - The mark follows the conversation. Text that someone copies by hand from
   a marked conversation into a new one is not tracked.
-- A sensitive or unclassified read that waits for approval gives its result
-  to the approver, not to the run that asked.
 - Images are given to every task of a planned run; a plan cannot give an
   image to one task only.
-- A resumed run needs its images to still exist; there is no way to give
-  it new ones.
+- A resumed run, and one that waited for an approval, need their images to
+  still exist; there is no way to give them new ones.
 - With `ATTACHMENTS_ENABLED` off, the attachments of a deleted conversation
   and expired attachments go at the next maintenance round or startup (up
   to an hour late, not at once; see

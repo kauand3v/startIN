@@ -13,6 +13,10 @@ Mounted read-only at `/config` in the backend container.
   environment variable of their credentials, set in `../connectors.env`.
   Give each `GET` operation a `read_risk` (`low` or `sensitive`): without it,
   its calls wait for approval in runs that involve images.
+  Declare `idempotency` only on operations whose service documents that it
+  recognises a repeated key: it lets the backend send an action again when it
+  cannot tell whether it happened (see
+  [When an action is sent again](../../../docs/execution-recovery.md#when-an-action-is-sent-again)).
 
 - `tenants.json` (optional): the agents and tools each tenant may use, read
   when `TENANT_PERMISSIONS_PATH=/config/tenants.json`. Start from the example:

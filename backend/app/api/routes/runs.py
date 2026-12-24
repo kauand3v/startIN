@@ -10,7 +10,20 @@ Each run records who started it (``created_by``).
 Runs execute in the background: ``POST`` answers ``202`` with the new run and
 clients poll ``GET /api/v1/runs/{id}`` until its status is ``completed``,
 ``failed`` or ``cancelled``. Runs are kept in memory, or in SQLite with ``MEMORY_ENABLED``
-(task memory), which keeps finished runs across restarts.
+(task memory), which keeps runs across restarts.
+
+A run whose tool call needs a person is ``waiting``, and ``waiting_for`` says
+for what: an approval (``/api/v1/approvals``), or someone to check an action
+whose outcome nobody can tell (``/api/v1/operations``). Once that is settled
+the same run goes on by itself; there is nothing else to call. Waiting runs do
+not count against the limits of runs in progress and can be cancelled.
+
+``POST /api/v1/runs`` accepts an ``Idempotency-Key`` header: any text the
+client makes up for one request. Sending the request again with the same key
+(after a lost answer, for example) answers with the run it started the first
+time, and ``Idempotent-Replayed: true``, instead of starting another. The key
+belongs to whoever is calling and does not expire; with a different request it
+is refused (``422``).
 
 A run works for the request's tenant (the key's tenant, or ``X-Tenant-ID``
 with the shared key): the Researcher searches that tenant's documents, the
@@ -29,11 +42,14 @@ Execution controls (Phase 5), with the ``runs:write`` permission:
   audited. ``409`` when the run already finished.
 - ``POST /api/v1/runs/{id}/resume`` starts a new run from a ``failed`` or
   ``cancelled`` one: same objective, conversation and plan, the tasks that
-  succeeded are reused and the others run again. It answers ``202`` with the
-  new run (``resumed_from`` names the original, which is not changed), and
-  counts against the same limits as a new run. ``409`` when the run cannot
-  be resumed (completed, still in progress, or stopped before it had a
-  plan).
+  succeeded are reused, those that were calling tools go on from their last
+  call and the others run again. Actions already done are not done again, and
+  one whose outcome is unknown waits for a person. It answers ``202`` with the
+  new run (``resumed_from`` names the original, whose ``resumed_by`` names the
+  new one), and counts against the same limits as a new run. ``409`` when the
+  run cannot be resumed (completed, still in progress, waiting, stopped before
+  it had a plan, already resumed, or it did something that running it again
+  could repeat).
 
 Images (Phase 7.2b, ``IMAGE_INPUT_ENABLED``): ``attachments`` names image
 attachments of the tenant that the agents are given with the objective,
@@ -51,7 +67,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -75,11 +91,13 @@ from app.observability.metrics import Metrics
 from app.observability.tracing import Span
 from app.orchestration import ImageHistoryError, Orchestrator, Run, RunStatus
 from app.security import Permission
+from app.tools.base import digest
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"], dependencies=[Depends(authenticate)])
 
-#: The trace is served by its own endpoint, not with the run.
-_WITHOUT_TRACE = {"trace"}
+#: The trace is served by its own endpoint, not with the run; the others are
+#: for the platform's own use.
+_WITHOUT_TRACE = {"trace", "request_key", "request_digest", "reply_to"}
 
 
 class RunRequest(BaseModel):
@@ -130,12 +148,29 @@ class RunTrace(BaseModel):
 async def start_run(
     body: RunRequest,
     request: Request,
+    response: Response,
     principal: CurrentPrincipal,
     tenant_id: OptionalTenantId,
+    idempotency_key: str | None = Header(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description="Names this request, so that sending it again does not start another run.",
+    ),
     orchestrator: Orchestrator = Depends(get_orchestrator),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
     metrics: Metrics | None = Depends(get_metrics),  # noqa: B008
 ) -> Run:
+    request_key = request_digest = None
+    if idempotency_key is not None:
+        request_key = digest(["runs", tenant_id, principal.id, idempotency_key])
+        request_digest = digest(body.model_dump(mode="json"))
+        started = orchestrator.store.find_request(request_key)
+        if started is not None:
+            if started.request_digest != request_digest:
+                raise HTTPException(422, "this Idempotency-Key was used with another request")
+            response.headers["Idempotent-Replayed"] = "true"
+            return started
     if body.agent is not None and body.agent not in orchestrator.agents:
         available = ", ".join(orchestrator.agents_for(tenant_id))
         raise HTTPException(
@@ -169,6 +204,8 @@ async def start_run(
             actor=principal.id,
             attachments=attachments,
             before_start=lambda run: record_use(request, run, principal=principal),
+            request_key=request_key,
+            request_digest=request_digest,
         )
     except ShuttingDownError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
@@ -296,7 +333,7 @@ async def resume_run(
 ) -> Run:
     source = _tenant_run(orchestrator, run_id, tenant_id)
     try:
-        source.check_resumable()
+        orchestrator.check_resumable(source)
     except ValueError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
     if source.attachments:

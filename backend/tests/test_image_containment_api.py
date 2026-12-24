@@ -146,6 +146,26 @@ def run_to_end(c, key, attachments=(), **body) -> dict:
     return done
 
 
+def waiting_run(c, key, attachments=(), **body) -> dict:
+    """Start a run whose calls need a person, and return it once it waits."""
+    created = start(c, key, list(attachments), **body)
+    assert created.status_code == 202, created.text
+    paused = wait(c, created.json()["id"], bearer(key), ("waiting", "completed", "failed"))
+    assert paused["status"] == "waiting", paused["error"]
+    assert paused["output"] is None
+    return paused
+
+
+def decide(c, key, run, how="reject") -> dict:
+    """Decide every request of a waiting run, and return the run once it ended."""
+    for approval_id in run["approval_requests"]:
+        decided = c.post(f"{APPROVALS}/{approval_id}/{how}", headers=bearer(key))
+        assert decided.status_code == 200, decided.text
+    done = wait(c, run["id"], bearer(key))
+    assert done["status"] == "completed", done["error"]
+    return done
+
+
 def tool_statuses(run) -> dict[str, str]:
     return {t["tool"]: t["status"] for t in run["tasks"][0]["tool_calls"]}
 
@@ -157,6 +177,7 @@ HELD = {
     "web.search": "executed",
 }
 FREE = dict.fromkeys(HELD, "executed")
+REJECTED = HELD | dict.fromkeys(("crm.add_note", "crm.find", "legacy.lookup"), "denied")
 
 
 def approvals_of(c, key, run) -> list[dict]:
@@ -170,15 +191,18 @@ def test_the_run_and_the_later_runs_of_its_conversation_are_contained(world, cap
         conversation = new_conversation(c, world.alice)
         photo = uploaded(c, world.alice)
         consent(c, world.alice)
-        direct = run_to_end(c, world.alice, [photo], conversation_id=conversation)
-        later = run_to_end(c, world.alice, conversation_id=conversation, objective="And now?")
+        direct = waiting_run(c, world.alice, [photo], conversation_id=conversation)
+        held_direct = approvals_of(c, world.alice, direct)
+        ended_direct = decide(c, world.alice, direct)
+        later = waiting_run(c, world.alice, conversation_id=conversation, objective="And now?")
+        held_later = approvals_of(c, world.alice, later)
+        ended_later = decide(c, world.alice, later)
         other = run_to_end(c, world.alice, conversation_id=new_conversation(c, world.alice))
         alone = run_to_end(c, world.alice)
-        held_direct = approvals_of(c, world.alice, direct)
-        held_later = approvals_of(c, world.alice, later)
         history = c.get(f"{CONVERSATIONS}/{conversation}", headers=bearer(world.alice)).json()
 
     assert tool_statuses(direct) == tool_statuses(later) == HELD
+    assert tool_statuses(ended_direct) == tool_statuses(ended_later) == REJECTED
     assert tool_statuses(other) == tool_statuses(alone) == FREE
     assert world.called() == {
         "crm.add_note": 2,
@@ -211,24 +235,34 @@ def test_the_run_and_the_later_runs_of_its_conversation_are_contained(world, cap
     assert SEEN not in caplog.text
 
     # Reviews: labels only, on the Reviewer's own model, and they say so.
-    assert direct["review"]["image_content_checked"] is False
-    assert later["review"]["image_content_checked"] is False
+    assert ended_direct["review"]["image_content_checked"] is False
+    assert ended_later["review"]["image_content_checked"] is False
     assert other["review"]["image_content_checked"] is None
     reviews = [r for m, r in world.provider.calls if m == "gpt-3.5-turbo"]
     assert len(reviews) == 4 and all(r.image_count == 0 for r in reviews)
 
 
-def test_an_approval_runs_the_held_call_and_resumes_nothing(world):
+def test_the_run_goes_on_once_every_held_call_is_decided(world):
     with world.client() as c:
         photo = uploaded(c, world.alice)
         consent(c, world.alice)
-        run = run_to_end(c, world.alice, [photo])
+        run = waiting_run(c, world.alice, [photo])
         (note,) = [a for a in approvals_of(c, world.alice, run) if a["tool"] == "crm.add_note"]
         decided = c.post(f"{APPROVALS}/{note['id']}/approve", headers=bearer(world.alice)).json()
         after = c.get(f"{RUNS}/{run['id']}", headers=bearer(world.alice)).json()
+        asked = len(world.provider.calls)
+        done = decide(
+            c,
+            world.alice,
+            run | {"approval_requests": [a for a in run["approval_requests"] if a != note["id"]]},
+        )
     assert decided["status"] == "executed" and decided["run_has_images"] is True
     assert world.called()["crm.add_note"] == 1
-    assert after == run
+    # The other two still wait, so the run does, and no model was called for it.
+    assert after["status"] == "waiting" and asked == 1
+    assert {wait["tool"] for wait in after["waiting_for"]} == {"crm.find", "legacy.lookup"}
+    assert tool_statuses(done) == REJECTED | {"crm.add_note": "executed"}
+    assert world.called()["crm.add_note"] == 1
 
 
 def test_a_request_cannot_describe_its_own_provenance(world):
@@ -244,8 +278,8 @@ def test_a_request_cannot_describe_its_own_provenance(world):
         conversation = new_conversation(c, world.alice)
         photo = uploaded(c, world.alice)
         consent(c, world.alice)
-        direct = run_to_end(c, world.alice, [photo], conversation_id=conversation, **claims)
-        later = run_to_end(c, world.alice, conversation_id=conversation, **claims)
+        direct = waiting_run(c, world.alice, [photo], conversation_id=conversation, **claims)
+        later = waiting_run(c, world.alice, conversation_id=conversation, **claims)
     assert tool_statuses(direct) == tool_statuses(later) == HELD
 
 
@@ -255,14 +289,14 @@ def test_losing_the_image_does_not_clear_the_conversation(world, gone):
         conversation = new_conversation(c, world.alice)
         photo = uploaded(c, world.alice)
         consent(c, world.alice)
-        run_to_end(c, world.alice, [photo], conversation_id=conversation)
+        decide(c, world.alice, waiting_run(c, world.alice, [photo], conversation_id=conversation))
         if gone == "deleted":
             assert c.delete(f"{URL}/{photo}", headers=bearer(world.alice)).status_code == 204
         else:
             world.clock.now += timedelta(days=8)
             c.portal.call(world.runtime.attachments.purge)
         assert world.db.query("SELECT * FROM attachment_uses") == []
-        later = run_to_end(c, world.alice, conversation_id=conversation)
+        later = waiting_run(c, world.alice, conversation_id=conversation)
     assert tool_statuses(later) == HELD
 
 
@@ -271,7 +305,7 @@ def test_deleting_the_conversation_deletes_its_mark(world):
         conversation = new_conversation(c, world.alice)
         photo = uploaded(c, world.alice)
         consent(c, world.alice)
-        run_to_end(c, world.alice, [photo], conversation_id=conversation)
+        decide(c, world.alice, waiting_run(c, world.alice, [photo], conversation_id=conversation))
         deleted = c.delete(f"{CONVERSATIONS}/{conversation}", headers=bearer(world.alice))
         again = start(c, world.alice, [], conversation_id=conversation)
         fresh = run_to_end(c, world.alice, conversation_id=new_conversation(c, world.alice))
@@ -370,7 +404,7 @@ def test_consent_to_the_earlier_notice_is_not_enough(world):
         )
         assert world.provider.calls == []
         accepted = consent(c, world.alice)
-        run = run_to_end(c, world.alice, [photo])
+        run = decide(c, world.alice, waiting_run(c, world.alice, [photo]))
 
     assert notice["accepted"] is False and notice["version"] != earlier.version
     assert refused.status_code == 428 and refused.json()["code"] == "consent_required"

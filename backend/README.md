@@ -191,7 +191,8 @@ error.
 
 `TOOLS_CONFIG_PATH=tools.json`, `TOOL_TIMEOUT_SECONDS=30`,
 `TOOL_MAX_CALLS_PER_TASK=5`, `TOOL_MAX_RESULT_CHARS=8000`,
-`TOOL_APPROVAL_TTL_SECONDS=86400`, `SANDBOX_RUNTIME=runsc`,
+`TOOL_APPROVAL_TTL_SECONDS=86400`, `TOOL_APPROVAL_SECOND_PERSON=false`,
+`TOOL_IDEMPOTENT_ATTEMPTS=3`, `SANDBOX_RUNTIME=runsc`,
 `SANDBOX_IMAGE=python:3.12-slim`, `SANDBOX_TIMEOUT_SECONDS=10`,
 `SANDBOX_MEMORY_MB=256`, `SANDBOX_CPUS=1`, `SANDBOX_PIDS_LIMIT=64`,
 `SANDBOX_MAX_CODE_CHARS=20000`, `SANDBOX_MAX_OUTPUT_CHARS=8000`,
@@ -269,15 +270,18 @@ rebinding not prevented; the allowlist is the control.
 
 Off by default. Every run spends tokens. With `RUNS_API_ENABLED=true` and a
 key (`X-API-Key`), `POST /api/v1/runs` returns `202` with the run; clients
-poll until `completed`/`failed`/`cancelled`. Cancel and resume available.
+poll until `completed`/`failed`/`cancelled`. A run that needs a person is
+`waiting` (`waiting_for` says for what) and goes on by itself. Cancel and
+resume available. An `Idempotency-Key` header makes a repeated `POST` answer
+with the first run.
 `GET /api/v1/runs/{id}/trace` returns the trace. With `X-Tenant-ID` in
 `shared_key` mode the run acts for that tenant; in `api_keys` mode the
 tenant comes from the key.
 
 Known limits: specialists never execute code (only through granted tools);
 Researcher is the only agent that searches documents; no streaming; tasks
-are retried only after provider outages/rate limits, never after a tool
-call or approval request.
+are retried only after provider outages/rate limits, from the last tool call
+they made.
 
 ## Knowledge and memory (`app/knowledge/`, `app/memory/`)
 
@@ -298,10 +302,10 @@ Every request names a tenant in `X-Tenant-ID` (1–64 chars: letters, digits,
 - **Conversation memory** — with `MEMORY_ENABLED=true` and a
   `conversation_id`, last `MEMORY_HISTORY_MESSAGES` messages are given to
   Planner and agents (within `MEMORY_HISTORY_MAX_CHARS`, labels removed).
-- **Task memory** — every run persisted to SQLite on start/finish; survives
-  restarts; a run active when the process stopped is marked failed. It can
-  be resumed after a graceful shutdown, not after a crash (its plan is saved
-  when it ends).
+- **Task memory** — every run persisted to SQLite on start and on every change
+  of a task; survives restarts. A waiting run still waits; a run that was
+  working when the process stopped is marked failed and can be resumed, also
+  after a crash (unless it had no plan yet).
 
 Known limits: PDF only (no OCR); PDF parsing runs in-process (not in the
 sandbox); no retention policy; Graph RAG and episodic memory not implemented;
@@ -327,12 +331,18 @@ through `ToolExecutor`, results go back to the model, bounded by
 4. If the call needs approval, stores an approval request and tells the
    model `pending_approval` without running it. When images are involved,
    that is every call but a low-risk read (see "Tool risk" below).
-5. Otherwise runs within `TOOL_TIMEOUT_SECONDS`.
+5. Otherwise runs within `TOOL_TIMEOUT_SECONDS`. A write, or a call a person
+   had to approve, is recorded in the journal first and claimed by one
+   caller, so a retry, a resume or a restart does not send it again.
 6. Guardian checks result/error; result capped at `TOOL_MAX_RESULT_CHARS`.
 
 Each task records `tasks[].tool_calls` — tool, args, status
-(`executed`/`failed`/`denied`/`pending_approval`), result or error, approval
-id. `run.approval_requests` lists approvals the run asked for.
+(`executed`/`failed`/`denied`/`pending_approval`/`unknown`), result or error,
+approval id, operation id. `run.approval_requests` lists approvals the run
+asked for.
+
+Full reference of the journal, retries, approvals and recovery:
+[docs/execution-recovery.md](../docs/execution-recovery.md).
 
 ### Tools file (`TOOLS_CONFIG_PATH`)
 
@@ -349,7 +359,10 @@ invalid file, missing credential, or grant naming nothing that exists.
 tool with a fixed method/path; path params percent-encoded, `.`/`..`
 refused; host must resolve to public addresses unless
 `allow_private_network`; credentials only over HTTPS unless
-`allow_insecure_http`; no redirects. No vendor-specific connectors.
+`allow_insecure_http`; no redirects. No vendor-specific connectors. An
+operation whose service documents idempotency keys can declare `idempotency`
+(`valid_for_seconds`, `header`, `quoted`): only then can an action whose
+outcome is unknown be sent again, with the same key.
 
 ### Tool risk
 
@@ -369,11 +382,18 @@ every tool but a `low_risk_read` wait for approval, whatever
 ### Approvals (`/api/v1/approvals`)
 
 Held calls become approval requests (SQLite `tool_approvals`). **The run
-does not wait** — it finishes and reports the pending action, so it never
-holds agent slots. `POST /approvals/{id}/approve` runs the stored call once
-(compare-and-set on status); `reject` closes it. Requests expire after
-`TOOL_APPROVAL_TTL_SECONDS`. `decided_by` records `key:<id>` (api_keys
-mode), `shared-key` (shared mode), or `slack:<user id>`.
+waits** (`waiting`) without holding agent slots, also across restarts with
+`MEMORY_ENABLED`, and goes on by itself with the outcome. `POST
+/approvals/{id}/approve` checks every permission again and runs the stored
+call once (compare-and-set on status); `reject` closes it; `revoke` withdraws
+it. Requests expire after `TOOL_APPROVAL_TTL_SECONDS`. `decided_by` records
+`key:<id>` (api_keys mode), `shared-key` (shared mode), or `slack:<user id>`.
+With `TOOL_APPROVAL_SECOND_PERSON=true` (needs `AUTH_MODE=api_keys`) whoever
+started or resumed the run cannot approve what it asks for (`403`).
+
+`/api/v1/operations` lists the external actions and how they ended. One whose
+outcome nobody can tell is `needs_review`: a person checks and answers with
+`POST /operations/{id}/resolve` (`done` or `not_done`), which sends nothing.
 
 Each request says whether images are involved: `run_has_images` (the run was
 given some, `image_labels`), `conversation_has_image_history` (another run of
@@ -387,9 +407,9 @@ Setup + manifest: `integrations/slack/`. Tools: `slack.post_message`
 (`SLACK_EVENTS_ENABLED`) start runs for `SLACK_TENANT_ID` and post the result
 in the thread. Approval buttons in `SLACK_APPROVALS_CHANNEL` — only
 `SLACK_APPROVER_IDS` may press. Every inbound request verified by signature
-(≤ 5 min old). Known limits: per-agent permissions only (no per-tenant tool
-grants yet); approving does not resume the run that asked; threads are not
-mapped to conversations.
+(≤ 5 min old). The thread hears that a run paused and, once it is decided,
+its result, also after a restart. Known limits: per-agent permissions only (no
+per-tenant tool grants yet); threads are not mapped to conversations.
 
 ## Security and observability (`app/security/`, `app/observability/`)
 
@@ -448,13 +468,18 @@ each task). Each limit hit is logged, counted and audited
 
 ### Failure recovery
 
-- **Task retries** after provider outage/rate limit only (never after a
-  tool call or approval request, so an action is never repeated). Bounded by
-  `AGENT_TASK_RETRIES` + backoff.
+- **Task retries** after provider outage/rate limit only, from the last tool
+  call, so an action is not repeated. Bounded by `AGENT_TASK_RETRIES` +
+  backoff.
 - **Cancel** — `POST /runs/{id}/cancel`. Audited. `409` once finished.
 - **Resume** — `POST /runs/{id}/resume`. Starts a new run reusing succeeded
-  tasks. Audited. `409` for completed/in-progress/no-plan runs. The other
-  tasks start over, **so a tool call one of them had made is made again**.
+  tasks; a task that was calling tools goes on from its last call, and
+  actions already done are not done again. Audited. `409` for completed,
+  in-progress, waiting, no-plan or already resumed runs, and when a task may
+  have changed something and left no progress to go on from.
+- **Restarts** — approved calls that had not started run, waiting runs go on,
+  and an action that was being sent waits for a person
+  (`app/orchestration/housekeeping.py` repeats this every 30 s).
 
 ### Token and cost tracking
 
@@ -467,8 +492,9 @@ tenant.
 
 Append-only, in SQLite (`audit_events`) and JSON lines on `koreai.audit`
 logger. Actions: `auth.failed`, `access.denied`, `run.created`,
-`run.cancelled`, `run.resumed`, `run.limit_exceeded`, `tool.called`,
-`approval.approved`, `approval.rejected`, `document.*`, `conversation.*`,
+`run.cancelled`, `run.resumed`, `run.waiting`, `run.continued`,
+`run.limit_exceeded`, `tool.called`, `approval.*`, `operation.needs_review`,
+`operation.resolved`, `document.*`, `conversation.*`,
 `api_key.*`, `agent.*`, `consent.*`, `media.*`, `audio.*`, `attachment.*`.
 Each event: time, tenant, actor, outcome, target, request id, details.
 **Never** stores objectives, tool args/results, or document text.
@@ -480,7 +506,7 @@ Each event: time, tenant, actor, outcome, target, request id, details.
   /fallback/tokens), tool calls, document searches, review. Bounded by
   `TRACE_MAX_SPANS`.
 - `GET /metrics` (bearer `METRICS_TOKEN`): HTTP, runs, tasks, LLM calls
-  /tokens/latency, tool calls, auth failures, Guardian blocks, limits hit,
+  /tokens/latency, tool calls, actions in doubt, auth failures, Guardian blocks, limits hit,
   retries, cost, circuit breakers, cache ops. Labels never carry tenant ids,
   run ids or user input.
 
@@ -531,7 +557,7 @@ never fails a request.
 `not_ready` (503, database failed), `starting`/`draining` (503). On SIGTERM:
 `/ready` returns `draining`, new runs refused `503`, in-flight runs and
 ingestion get `SHUTDOWN_GRACE_SECONDS` to finish; leftovers are cancelled
-and marked failed at next start (resumable, unlike after a crash).
+and marked failed at next start (resumable).
 
 ### Backups
 
@@ -581,11 +607,11 @@ shows error details.
 - **SQLite as the system of record.** Suitable for one writer process and
   moderate load. Postgres is in the dev Compose stack but not used.
 - **Polling, not streaming.** No `/stream`, no WebSocket.
-- **Resuming can repeat an action** of a task that failed after a tool call,
-  and a run interrupted by a crash cannot be resumed.
-- **Approvals do not resume runs.** The run finishes, telling the user the
-  action awaits approval; approving executes the stored call once. The
-  originating run does not continue.
+- **External actions are not exactly once.** At most once for a service
+  without idempotency keys; when nobody can tell whether an action happened,
+  a person must check. See
+  [docs/execution-recovery.md](../docs/execution-recovery.md#what-is-guaranteed).
+- **Interrupted runs are resumed by a person,** not automatically.
 - **Images are not screened.** Text inside an image reaches the model
   unchecked. The approval rule above limits what follows; it does not detect
   prompt injection.
@@ -616,6 +642,8 @@ shows error details.
 |---|---|
 | `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
+| `../docs/agent-governance.md` | Who each agent is, what it may do, and how to stop it. |
+| `../docs/execution-recovery.md` | Journal of external actions, idempotency, approvals, retries and recovery: states, guarantees, limits. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
 | `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening (not implemented). |
 | `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |

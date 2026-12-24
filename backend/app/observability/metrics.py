@@ -123,6 +123,12 @@ class Metrics:
             buckets=_FAST,
             registry=r,
         )
+        self.operations_in_doubt = Counter(
+            "koreai_operations_in_doubt",
+            "Actions whose outcome a person has to check.",
+            ["tool"],
+            registry=r,
+        )
         self.auth_failures = Counter(
             "koreai_auth_failures", "Rejected authentications.", ["reason"], registry=r
         )
@@ -184,6 +190,9 @@ class Metrics:
     def tool_call(self, tool: str, status: str, seconds: float) -> None:
         self.tool_calls.labels(tool, status).inc()
         self.tool_duration.labels(tool).observe(seconds)
+
+    def operation_in_doubt(self, tool: str) -> None:
+        self.operations_in_doubt.labels(tool).inc()
 
     def task_finished(self, agent: str, status: str, seconds: float | None) -> None:
         self.tasks.labels(agent, status).inc()

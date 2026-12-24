@@ -109,7 +109,8 @@ the clock again.
 | Before each task and each retry | May the agent work now? If not, the task fails and the run ends. |
 | When the agent is done | The same. The result of an agent suspended or expired meanwhile is not used. |
 | Each tool call | The agent, the grant, the risk, the grant's expiry and the argument values. |
-| When a held call is approved | All of it again, right before the call runs. |
+| When a held call is approved, and before an action is sent again | All of it again, right before the call runs, with the tenant, the requester's API key, the tool's configuration and the Guardian (see [execution-recovery.md](execution-recovery.md#what-is-checked-when-the-action-happens)). |
+| When a run that waited for a person goes on | May the agent work now, and may it still be given the data its saved conversation holds? |
 | Before documents, conversation messages or images are handed over | The data scope. |
 
 If the suspensions cannot be read, no agent works (`policy_unavailable`).
@@ -156,8 +157,9 @@ No tenant can lift a suspension the operator made for every tenant.
 
 A model or tool call that was already sent is not interrupted, but nothing the
 agent returns afterwards is used. Approving a held call of a suspended agent
-does not run it: the request ends as `failed`, and has to be made again after the
-agent is reinstated.
+does not run it: the request ends as `failed`, and so does the run that waited.
+After the agent is reinstated, the run can be resumed: the agent is told that the
+call was refused, and may ask for it again.
 
 ## API
 

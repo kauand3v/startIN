@@ -3,42 +3,53 @@
 When an agent calls a tool that needs approval (see
 :class:`~app.tools.registry.ApprovalPolicy` and, for runs that involve
 images, :func:`~app.tools.registry.floor_requires_approval`), the call is **not run**. An
-:class:`Approval` is stored with the exact tool and arguments, the agent
-is told that the action awaits approval, and the run carries on. A human
-then approves or rejects it (``/api/v1/approvals`` or Slack buttons):
+:class:`Approval` is stored with the exact tool and arguments, together with
+the operation it is for (:mod:`app.tools.operations`), and the task that asked
+waits. A human then approves or rejects it (``/api/v1/approvals`` or Slack
+buttons):
 
-- **approve**: the tool runs with exactly the stored arguments, after the
-  permission, agent policy, schema and Guardian checks are made again; the
-  approval ends
-  ``executed`` (with the result) or ``failed`` (with the error);
+- **approve**: the tool runs with exactly the stored arguments, after every
+  check is made again (permission, agent policy, tenant, who asked, tool
+  configuration, schema and Guardian): approving a call never lets it get
+  around what the agent may do now. The approval ends ``executed`` (with the
+  result) or ``failed`` (with the error);
 - **reject**: nothing runs; the approval ends ``rejected``;
+- **revoke**: the request is withdrawn before it was decided, by a person or
+  because its run stopped; it ends ``revoked``;
 - nobody decides within ``TOOL_APPROVAL_TTL_SECONDS``: it ends ``expired``.
+
+Whatever the end, the operation is settled with it and the run that waits
+goes on from the call that asked, with that outcome (see
+:mod:`app.orchestration.engine`).
 
 A request records whether images are involved (``run_has_images``,
 ``conversation_has_image_history``, ``image_labels``), so whoever decides
 knows that it may come from text inside an image. It never holds an image,
 text read from one or an attachment id.
 
-Approving does not resume the run that asked: a run never waits for a
-human, so it cannot hold agent slots or time out while an approval is open.
-The run records the call as ``pending_approval`` with the approval id, and
-the approval records the outcome.
-
 Every decision is a compare-and-set on the stored status, so two people
-approving at once run the tool once. With an audit log, every decision is
-recorded with who made it (``approval.approved``, ``approval.rejected``).
-An approval that was being executed when the server stopped is marked
-``failed`` on the next start, because whether the action happened is
-unknown.
+approving at once run the tool once; the operation is claimed separately, so
+nothing else can run it either. With an audit log, every decision is
+recorded with who made it (``approval.approved``, ``approval.rejected``,
+``approval.revoked``, ``approval.expired``). With ``second_person``
+(``TOOL_APPROVAL_SECOND_PERSON``), whoever started or resumed the run cannot
+approve what it asks for.
+
+After a restart, an approval that was granted but whose tool had not started
+runs then (if its deadline has not passed); one whose tool was running ends
+``failed``, because whether the action happened is unknown, unless the
+service recognises the operation's key and it can be sent again safely.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Protocol
@@ -49,6 +60,7 @@ from app.core.db import SQLiteDatabase
 from app.security.audit import AuditLog, AuditOutcome
 
 from .base import Tool, ToolAccess, ToolCallRecord, ToolCallStatus, ToolContext
+from .operations import DOUBTFUL, CancelReason, Operation, OperationJournal, OperationStatus
 from .policy import AgentIdentity
 from .provenance import TEXT_ONLY, ImageProvenance
 
@@ -61,6 +73,8 @@ class ApprovalStatus(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     EXPIRED = "expired"
+    #: Withdrawn before anyone decided, by a person or because the run stopped.
+    REVOKED = "revoked"
     EXECUTED = "executed"
     FAILED = "failed"
 
@@ -69,6 +83,7 @@ FINAL_STATUSES = frozenset(
     {
         ApprovalStatus.REJECTED,
         ApprovalStatus.EXPIRED,
+        ApprovalStatus.REVOKED,
         ApprovalStatus.EXECUTED,
         ApprovalStatus.FAILED,
     }
@@ -95,6 +110,20 @@ class Approval(BaseModel):
     tenant_id: str | None = None
     run_id: str | None = None
     task_id: str | None = None
+    operation_id: str | None = Field(
+        default=None,
+        description="The action it is for (``/api/v1/operations``). Null: requested before "
+        "operations were recorded.",
+    )
+    requested_by: list[str] = Field(
+        default_factory=list,
+        description="Who started the run that asked, and who resumed it, in order.",
+    )
+    tool_revision: str | None = Field(
+        default=None,
+        description="Fingerprint of the tool (host, method, path, schema...) when it was asked "
+        "for. The call is refused if the tool changed since.",
+    )
     status: ApprovalStatus = ApprovalStatus.PENDING
     created_at: datetime = Field(default_factory=_now)
     expires_at: datetime
@@ -105,6 +134,11 @@ class Approval(BaseModel):
     reason: str | None = None
     result: str | None = None
     error: str | None = None
+    outcome_unknown: bool = Field(
+        default=False,
+        description="The tool ran, but nobody can tell whether the action happened: a person "
+        "must check (``operation_id``).",
+    )
     finished_at: datetime | None = None
     #: Where the request was announced (e.g. Slack channel and message ts).
     notification: dict[str, str] | None = None
@@ -133,6 +167,10 @@ class ApprovalConflictError(RuntimeError):
     """The approval is not pending (already decided or expired)."""
 
 
+class ApprovalForbiddenError(PermissionError):
+    """This person may not approve this request (``second_person``)."""
+
+
 class ApprovalStore(Protocol):
     def add(self, approval: Approval) -> None: ...
 
@@ -154,11 +192,11 @@ class ApprovalStore(Protocol):
         limit: int = 50,
     ) -> list[Approval]: ...
 
-    def due(self, now: datetime) -> list[Approval]:
+    def due(self, now: datetime) -> Sequence[Approval]:
         """Pending approvals whose ``expires_at`` is past."""
         ...
 
-    def with_status(self, status: ApprovalStatus) -> list[Approval]: ...
+    def with_status(self, status: ApprovalStatus) -> Sequence[Approval]: ...
 
 
 class InMemoryApprovalStore:
@@ -205,14 +243,14 @@ class InMemoryApprovalStore:
         ]
         return [a.model_copy(deep=True) for a in items[:limit]]
 
-    def due(self, now: datetime) -> list[Approval]:
+    def due(self, now: datetime) -> Sequence[Approval]:
         return [
             a.model_copy(deep=True)
             for a in self._items.values()
             if a.status is ApprovalStatus.PENDING and a.expires_at <= now
         ]
 
-    def with_status(self, status: ApprovalStatus) -> list[Approval]:
+    def with_status(self, status: ApprovalStatus) -> Sequence[Approval]:
         return [a.model_copy(deep=True) for a in self._items.values() if a.status is status]
 
 
@@ -306,14 +344,14 @@ class SQLiteApprovalStore:
         )
         return [_load(row) for row in rows]
 
-    def due(self, now: datetime) -> list[Approval]:
+    def due(self, now: datetime) -> Sequence[Approval]:
         rows = self._db.query(
             "SELECT data, notification FROM tool_approvals WHERE status = ? AND expires_at <= ?",
             (ApprovalStatus.PENDING.value, now.isoformat()),
         )
         return [_load(row) for row in rows]
 
-    def with_status(self, status: ApprovalStatus) -> list[Approval]:
+    def with_status(self, status: ApprovalStatus) -> Sequence[Approval]:
         rows = self._db.query(
             "SELECT data, notification FROM tool_approvals WHERE status = ?", (status.value,)
         )
@@ -352,6 +390,7 @@ class ApprovalService:
         notifier: ApprovalNotifier | None = None,
         clock: Callable[[], datetime] = _now,
         audit: AuditLog | None = None,
+        second_person: bool = False,
     ):
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
@@ -359,12 +398,31 @@ class ApprovalService:
         self.ttl = timedelta(seconds=ttl_seconds)
         self.notifier = notifier
         self.audit = audit
+        self.second_person = second_person
+        self.operations: OperationJournal | None = None
         self._clock = clock
         self._runner: ApprovedRunner | None = None
+        self._screen: Callable[[str], str] = str
+        #: Approved calls running now, by approval id.
+        self._running: dict[str, asyncio.Task[Approval]] = {}
 
-    def bind(self, runner: ApprovedRunner) -> None:
-        """Set the function that runs approved calls (done once, at startup)."""
+    def bind(
+        self,
+        runner: ApprovedRunner,
+        *,
+        operations: OperationJournal | None = None,
+        screen: Callable[[str], str] | None = None,
+    ) -> None:
+        """Set what runs approved calls, where their operations are recorded and
+        what checks text a person wrote before a model reads it (done once, at
+        startup)."""
         self._runner = runner
+        self.operations = operations
+        if screen is not None:
+            self._screen = screen
+
+    def _atomic(self) -> AbstractContextManager[None]:
+        return self.operations.atomic() if self.operations is not None else nullcontext()
 
     async def request(
         self,
@@ -374,10 +432,15 @@ class ApprovalService:
         *,
         provenance: ImageProvenance = TEXT_ONLY,
         identity: AgentIdentity | None = None,
+        operation: Operation | None = None,
     ) -> Approval:
         """Store a pending approval for ``tool`` with ``arguments`` and announce
         it, with whether images are involved (``provenance``) and which
-        definition of the agent asked (``identity``)."""
+        definition of the agent asked (``identity``).
+
+        The action is recorded as an operation at the same time, unless it
+        already is (``operation``: asked for again by a run that resumes
+        another)."""
         now = self._clock()
         approval = Approval(
             tool=tool.name,
@@ -389,13 +452,28 @@ class ApprovalService:
             tenant_id=context.tenant_id,
             run_id=context.run_id,
             task_id=context.task_id,
+            requested_by=list(context.requested_by),
+            tool_revision=tool.revision(),
             created_at=now,
             expires_at=now + self.ttl,
             run_has_images=provenance.run_has_images,
             conversation_has_image_history=provenance.conversation_has_image_history,
             image_labels=list(provenance.image_labels),
         )
-        self.store.add(approval)
+        with self._atomic():
+            if self.operations is not None:
+                if operation is None:
+                    operation = self.operations.create(
+                        tool,
+                        arguments,
+                        context,
+                        approval_id=approval.id,
+                        agent_revision=approval.agent_revision,
+                    )
+                else:
+                    self.operations.hold(operation.id, approval.id)
+                approval.operation_id = operation.id
+            self.store.add(approval)
         logger.info(
             "approval requested approval_id=%s tool=%s agent=%s run_id=%s",
             approval.id,
@@ -438,7 +516,7 @@ class ApprovalService:
             tenant_id=tenant_id, any_tenant=any_tenant, status=status, run_id=run_id, limit=limit
         )
 
-    def expire_due(self) -> list[Approval]:
+    def expire_due(self) -> Sequence[Approval]:
         """Mark pending approvals past their deadline as expired."""
         expired = []
         for approval in self.store.due(self._clock()):
@@ -446,14 +524,46 @@ class ApprovalService:
                 expired.append(done)
         return expired
 
-    def _expire(self, approval: Approval) -> Approval | None:
-        done = approval.model_copy(
-            update={"status": ApprovalStatus.EXPIRED, "finished_at": self._clock()}
+    def _expire(
+        self, approval: Approval, expected: ApprovalStatus = ApprovalStatus.PENDING
+    ) -> Approval | None:
+        done = self._close(
+            approval,
+            ApprovalStatus.EXPIRED,
+            CancelReason.EXPIRED,
+            "approval expired: nobody approved it in time"
+            if expected is ApprovalStatus.PENDING
+            else "approval expired: its deadline passed before the tool could run",
+            actor="system",
+            expected=expected,
         )
-        if self.store.replace_if(done, ApprovalStatus.PENDING):
+        if done is not None:
             logger.info("approval expired approval_id=%s", approval.id)
-            return done
-        return None
+            self._audit("approval.expired", done, actor="system")
+        return done
+
+    def _close(
+        self,
+        approval: Approval,
+        status: ApprovalStatus,
+        because: CancelReason,
+        error: str,
+        *,
+        actor: str,
+        expected: ApprovalStatus = ApprovalStatus.PENDING,
+        **changes: Any,
+    ) -> Approval | None:
+        """End ``approval`` without running its tool, and its operation with it.
+        ``None``: it was no longer in the ``expected`` state."""
+        done = approval.model_copy(
+            update={"status": status, "finished_at": self._clock(), **changes}
+        )
+        with self._atomic():
+            if not self.store.replace_if(done, expected):
+                return None
+            if self.operations is not None and approval.operation_id is not None:
+                self.operations.cancel(approval.operation_id, because, actor=actor, error=error)
+        return done
 
     async def approve(
         self,
@@ -467,6 +577,12 @@ class ApprovalService:
         if self._runner is None:
             raise RuntimeError("no runner bound to the approval service")
         pending = self._pending(approval_id, tenant_id=tenant_id, any_tenant=any_tenant)
+        if self.second_person and decided_by in pending.requested_by:
+            self._audit("approval.refused", pending, actor=decided_by, outcome=AuditOutcome.DENIED)
+            raise ApprovalForbiddenError(
+                "someone other than who started the run must approve it "
+                "(TOOL_APPROVAL_SECOND_PERSON)"
+            )
         approved = pending.model_copy(
             update={
                 "status": ApprovalStatus.APPROVED,
@@ -478,29 +594,44 @@ class ApprovalService:
             raise ApprovalConflictError("approval was decided by someone else")
         logger.info("approval approved approval_id=%s by=%s", approval_id, decided_by)
         self._audit("approval.approved", approved)
+        return await self._run(approved)
 
+    async def _run(self, approved: Approval) -> Approval:
+        """Run the approved call to its end, even if who approved it goes away."""
+        work = asyncio.ensure_future(self._execute(approved))
+        self._running[approved.id] = work
+        work.add_done_callback(lambda _: self._running.pop(approved.id, None))
+        return await asyncio.shield(work)
+
+    async def _execute(self, approved: Approval) -> Approval:
+        if self._runner is None:  # approve() and resume() check it
+            raise RuntimeError("no runner bound to the approval service")
         try:
             record = await self._runner(approved)
         except Exception as exc:
-            logger.exception("approved tool call crashed approval_id=%s", approval_id)
+            logger.exception("approved tool call crashed approval_id=%s", approved.id)
             record = ToolCallRecord(
                 tool=approved.tool,
                 status=ToolCallStatus.FAILED,
                 error=f"unexpected error: {type(exc).__name__}",
             )
+        final = self._finished(approved, record)
+        self.store.replace_if(final, ApprovalStatus.APPROVED)
+        logger.info("approval finished approval_id=%s status=%s", approved.id, final.status)
+        await self._notify_decided(final)
+        return final
+
+    def _finished(self, approval: Approval, record: ToolCallRecord) -> Approval:
         executed = record.status is ToolCallStatus.EXECUTED
-        final = approved.model_copy(
+        return approval.model_copy(
             update={
                 "status": ApprovalStatus.EXECUTED if executed else ApprovalStatus.FAILED,
                 "result": record.result,
                 "error": record.error,
+                "outcome_unknown": record.status is ToolCallStatus.UNKNOWN,
                 "finished_at": self._clock(),
             }
         )
-        self.store.replace_if(final, ApprovalStatus.APPROVED)
-        logger.info("approval finished approval_id=%s status=%s", approval_id, final.status)
-        await self._notify_decided(final)
-        return final
 
     async def reject(
         self,
@@ -512,34 +643,119 @@ class ApprovalService:
         any_tenant: bool = False,
     ) -> Approval:
         pending = self._pending(approval_id, tenant_id=tenant_id, any_tenant=any_tenant)
-        now = self._clock()
-        rejected = pending.model_copy(
-            update={
-                "status": ApprovalStatus.REJECTED,
-                "decided_at": now,
-                "decided_by": decided_by,
-                "reason": reason,
-                "finished_at": now,
-            }
+        error = "rejected by a person: the action was not done"
+        if reason:
+            error += f". Reason given: {self._screen(reason)}"
+        rejected = self._close(
+            pending,
+            ApprovalStatus.REJECTED,
+            CancelReason.REJECTED,
+            error,
+            actor=decided_by,
+            decided_at=self._clock(),
+            decided_by=decided_by,
+            reason=reason,
         )
-        if not self.store.replace_if(rejected, ApprovalStatus.PENDING):
+        if rejected is None:
             raise ApprovalConflictError("approval was decided by someone else")
         logger.info("approval rejected approval_id=%s by=%s", approval_id, decided_by)
         self._audit("approval.rejected", rejected)
         await self._notify_decided(rejected)
         return rejected
 
-    def _audit(self, action: str, approval: Approval) -> None:
+    async def revoke(
+        self,
+        approval_id: str,
+        *,
+        revoked_by: str,
+        reason: str | None = None,
+        tenant_id: str | None = None,
+        any_tenant: bool = False,
+    ) -> Approval:
+        """Withdraw a request nobody decided yet: its tool will not run."""
+        pending = self._pending(approval_id, tenant_id=tenant_id, any_tenant=any_tenant)
+        error = "the request was withdrawn by a person: the action was not done"
+        if reason:
+            error += f". Reason given: {self._screen(reason)}"
+        revoked = self._revoke(pending, CancelReason.REVOKED, error, reason, actor=revoked_by)
+        if revoked is None:
+            raise ApprovalConflictError("approval was decided by someone else")
+        await self._notify_decided(revoked)
+        return revoked
+
+    def _revoke(
+        self,
+        pending: Approval,
+        because: CancelReason,
+        error: str,
+        reason: str | None,
+        *,
+        actor: str,
+    ) -> Approval | None:
+        revoked = self._close(
+            pending,
+            ApprovalStatus.REVOKED,
+            because,
+            error,
+            actor=actor,
+            decided_at=self._clock(),
+            decided_by=actor,
+            reason=reason,
+        )
+        if revoked is not None:
+            logger.info("approval revoked approval_id=%s by=%s", pending.id, actor)
+            self._audit("approval.revoked", revoked)
+        return revoked
+
+    def run_ended(self, run_id: str, *, reason: str) -> Sequence[Approval]:
+        """Withdraw what a run that stopped was still waiting for. A run that
+        resumes it asks again. Returns the withdrawn requests; announce them
+        with :meth:`announce`."""
+        revoked = []
+        for pending in self.store.list(
+            tenant_id=None,
+            any_tenant=True,
+            status=ApprovalStatus.PENDING,
+            run_id=run_id,
+            limit=10_000,
+        ):
+            if pending.operation_id is None:
+                continue  # Asked before operations were recorded: stands on its own.
+            error = f"not done: {reason}"
+            if (
+                done := self._revoke(pending, CancelReason.RUN_ENDED, error, reason, actor="system")
+            ) is not None:
+                revoked.append(done)
+        return revoked
+
+    async def announce(self, approvals: Sequence[Approval]) -> None:
+        """Update the announcements of requests that ended without a decision."""
+        for approval in approvals:
+            await self._notify_decided(approval)
+
+    def _audit(
+        self,
+        action: str,
+        approval: Approval,
+        *,
+        actor: str | None = None,
+        outcome: AuditOutcome = AuditOutcome.SUCCESS,
+    ) -> None:
         if self.audit is None:
             return
         self.audit.record(
             action,
-            actor=approval.decided_by or "unknown",
+            actor=actor or approval.decided_by or "unknown",
             tenant_id=approval.tenant_id,
-            outcome=AuditOutcome.SUCCESS,
+            outcome=outcome,
             target_type="approval",
             target_id=approval.id,
-            details={"tool": approval.tool, "agent": approval.agent, "run_id": approval.run_id},
+            details={
+                "tool": approval.tool,
+                "agent": approval.agent,
+                "run_id": approval.run_id,
+                "operation_id": approval.operation_id,
+            },
         )
 
     def _pending(self, approval_id: str, *, tenant_id: str | None, any_tenant: bool) -> Approval:
@@ -556,15 +772,44 @@ class ApprovalService:
         except Exception:
             logger.exception("approval notification failed approval_id=%s", approval.id)
 
+    def settle(self, operation: Operation) -> Approval | None:
+        """Correct an approval that ended ``failed`` because its outcome was in
+        doubt, once a person settled ``operation``."""
+        if operation.approval_id is None or operation.record is None:
+            return None
+        approval = self.store.get(operation.approval_id)
+        if approval is None or approval.status is not ApprovalStatus.FAILED:
+            return None
+        final = self._finished(approval, operation.record)
+        return final if self.store.replace_if(final, ApprovalStatus.FAILED) else None
+
     def recover(self) -> int:
-        """Mark approvals left running by a stopped server as failed. Returns how many."""
+        """Bring the approvals a stopped server left running in line with their
+        operations. Call once at startup, after the journal's own recovery.
+
+        Those whose tool ran end as it did, those in doubt end ``failed``, and
+        those whose tool can still run are left for :meth:`resume`. Returns
+        how many ended ``failed`` because the outcome is unknown.
+        """
         count = 0
         for approval in self.store.with_status(ApprovalStatus.APPROVED):
+            operation = self._operation(approval)
+            if operation is not None and operation.settled and operation.record is not None:
+                self.store.replace_if(
+                    self._finished(approval, operation.record), ApprovalStatus.APPROVED
+                )
+                continue
+            if operation is not None and operation.status in (
+                OperationStatus.NOT_STARTED,
+                OperationStatus.UNKNOWN,
+            ):
+                continue
             failed = approval.model_copy(
                 update={
                     "status": ApprovalStatus.FAILED,
                     "error": "interrupted: the server stopped while the tool was running; "
                     "the action may or may not have happened",
+                    "outcome_unknown": True,
                     "finished_at": self._clock(),
                 }
             )
@@ -573,3 +818,44 @@ class ApprovalService:
         if count:
             logger.warning("approvals interrupted by a restart marked failed count=%d", count)
         return count
+
+    async def resume(self) -> int:
+        """Run what was approved and did not get to run. Returns how many.
+
+        Safe to call at any time: the operation can only be claimed once.
+        """
+        if self._runner is None:
+            return 0
+        count = 0
+        for approval in self.store.with_status(ApprovalStatus.APPROVED):
+            operation = self._operation(approval)
+            if approval.id in self._running or operation is None:
+                continue
+            if operation.status is OperationStatus.NOT_STARTED:
+                if approval.expires_at <= self._clock():
+                    if (done := self._expire(approval, ApprovalStatus.APPROVED)) is not None:
+                        await self._notify_decided(done)
+                    continue
+            elif operation.status not in DOUBTFUL and not operation.settled:
+                continue
+            logger.info("approved call taken up again approval_id=%s", approval.id)
+            await self._run(approval)
+            count += 1
+        return count
+
+    def _operation(self, approval: Approval) -> Operation | None:
+        if self.operations is None or approval.operation_id is None:
+            return None
+        return self.operations.get(approval.operation_id)
+
+    async def tidy(self) -> None:
+        """Periodic work: expire what nobody decided, and run what was approved
+        and could not run then."""
+        for expired in self.expire_due():
+            await self._notify_decided(expired)
+        await self.resume()
+
+    async def drain(self, grace_seconds: float) -> None:
+        """Wait for the approved calls that are running."""
+        if self._running:
+            await asyncio.wait(set(self._running.values()), timeout=grace_seconds)

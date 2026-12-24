@@ -83,9 +83,10 @@ def test_the_agents_say_who_they_are_and_whether_they_work(governed):
 
 def test_what_the_registry_allows_still_waits_for_a_human(governed):
     stack = governed.stack
-    run = stack.wait(stack.start("Record a follow-up for contact c42 [note]")["id"])
+    run_id = stack.start("Record a follow-up for contact c42 [note]")["id"]
+    run = stack.wait(run_id, ("waiting", "completed", "failed"))
 
-    assert run["status"] == "completed", run["error"]
+    assert run["status"] == "waiting", run["error"]
     (task,) = run["tasks"]
     analyst = stack.call("GET", "/api/v1/agents/analyst", "viewer").json()
     assert (task["agent_version"], task["agent_revision"]) == ("1.0.0", analyst["revision"])
@@ -94,6 +95,8 @@ def test_what_the_registry_allows_still_waits_for_a_human(governed):
     before = len(stack.crm.notes)
     done = stack.call("POST", f"/api/v1/approvals/{call['approval_id']}/approve", "approver").json()
     assert done["status"] == "executed" and done["agent_revision"] == analyst["revision"]
+    ended = stack.wait(run_id)
+    assert ended["status"] == "completed", ended["error"]
     assert len(stack.crm.notes) == before + 1
 
 
@@ -101,7 +104,9 @@ def test_the_operator_stops_an_agent_while_it_works(governed):
     """The kill switch, from another process: the run in progress ends without
     its result, a held call does not run when approved, and no run starts."""
     stack = governed.stack
-    held = stack.wait(stack.start("Record a follow-up [note]", agent="analyst")["id"])
+    held = stack.start("Record a follow-up [note]", agent="analyst")
+    held = stack.wait(held["id"], ("waiting", "completed", "failed"))
+    assert held["status"] == "waiting", held["error"]
     (approval_id,) = held["approval_requests"]
     working = stack.start("Draft the report [hang-once]", agent="analyst")
     assert stack.ollama.hanging.wait(10)  # its model call is in flight
@@ -117,6 +122,10 @@ def test_the_operator_stops_an_agent_while_it_works(governed):
     done = stack.call("POST", f"/api/v1/approvals/{approval_id}/approve", "approver").json()
     assert done["status"] == "failed" and "is suspended" in done["error"]
     assert len(stack.crm.notes) == before
+    # The run that waited for it goes on only to find that its agent may not work.
+    ended = stack.wait(held["id"])
+    assert ended["status"] == "failed" and ended["output"] is None
+    assert "stopped by the agent policy: agent 'analyst' is suspended" in ended["error"]
 
     refused = stack.call(
         "POST", "/api/v1/runs", "member", json={"objective": "o", "agent": "analyst"}

@@ -123,7 +123,8 @@ class FakeOllama:
                     }
                 ]
             elif messages[-1]["role"] == "tool":
-                content = "The note for contact c42 is waiting for approval."
+                done = json.loads(messages[-1]["content"])["status"] == "executed"
+                content = f"The note for contact c42 was {'added' if done else 'not added'}."
             else:
                 content = "Analysis complete."
         return 200, {
@@ -323,16 +324,18 @@ def test_the_server_is_healthy_and_requires_a_key(stack):
 
 def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
     run = stack.start("Record a follow-up for contact c42 [note]")
-    run = stack.wait(run["id"])
+    run = stack.wait(run["id"], ("waiting", "completed", "failed"))
 
-    # Planned by the (fake) model, executed by the analyst, approved by the Reviewer.
-    assert run["status"] == "completed", run["error"]
-    assert run["output"] == "The note for contact c42 is waiting for approval."
-    assert run["review"]["verdict"]["approved"] is True
+    # Planned by the (fake) model; the analyst's call needs a person, so the run waits.
+    assert run["status"] == "waiting", run["error"]
+    assert run["output"] is None and run["review"] is None
     (task,) = run["tasks"]
     (call,) = task["tool_calls"]
     assert (call["tool"], call["status"]) == ("crm.add_note", "pending_approval")
     assert run["approval_requests"] == [call["approval_id"]]
+    assert [(w["reason"], w["approval_id"], w["operation_id"]) for w in run["waiting_for"]] == [
+        ("approval", call["approval_id"], call["operation_id"])
+    ]
     assert stack.crm.notes == []  # nothing is done before a human approves
 
     # A member cannot approve; an approver can, and the tool then runs.
@@ -346,6 +349,16 @@ def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
     assert stack.crm.notes == [
         ("/contacts/c42/notes", f"Bearer {CRM_TOKEN}", {"text": "Call back on Monday"})
     ]
+
+    # The same run goes on with the result of the call, and is reviewed.
+    run = stack.wait(run["id"])
+    assert run["status"] == "completed", run["error"]
+    assert run["output"] == "The note for contact c42 was added."
+    assert run["review"]["verdict"]["approved"] is True
+    (call,) = run["tasks"][0]["tool_calls"]
+    assert (call["status"], call["approval_id"]) == ("executed", approval_id)
+    assert run["waiting_for"] == [] and run["waited_seconds"] > 0
+    assert len(stack.crm.notes) == 1
 
     # Planning, two agent turns (tool call, answer) and the review: 4 priced calls.
     assert run["cost"]["priced_calls"] == 4 and run["cost"]["unpriced_calls"] == 0
@@ -366,6 +379,8 @@ def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
         "run.created",
         "tool.called",
         "approval.approved",
+        "run.waiting",
+        "run.continued",
         "access.denied",
     } <= actions
 
