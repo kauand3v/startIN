@@ -18,7 +18,7 @@ GitHub redirects the old URL).
 | | |
 |---|---|
 | **What it is** | A self-hostable orchestration and governance layer between an organisation's people, AI models, knowledge and business systems. Plans work, routes it to specialised agents, grounds answers in tenant documents, holds risky actions for human approval, records every step. |
-| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI; Phase 7.0–7.2b merged and off by default. No release tag yet. See **Roadmap** in the top-level `README.md`. |
+| **Maturity** | Pre-alpha, version 0.1.0. Phases 1–6 implemented and covered by CI; Phase 7.0–7.2b merged and off by default. No release tag yet. See the [roadmap](../docs/roadmap.md). |
 | **Stack** | Python 3.11+ / FastAPI / Pydantic; SQLite (system of record), Qdrant (vectors), Redis (cache); Ollama, OpenAI, Anthropic, Gemini adapters; Slack; generic REST connectors; gVisor sandbox. |
 | **Interfaces** | REST API (`/docs`), Slack (mentions + approval buttons), Control Center (`frontend/`, backend health only). |
 | **Quality gates** | `pytest`, `ruff`, `eslint`, `tsc`, `vitest` on every PR (`mypy` is not run in CI); Compose stack smoke tests; SBOM + provenance on release images. |
@@ -46,8 +46,13 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8000 --env-file .env
 ```
+
+Put the settings in `backend/.env` first (see
+[Getting started](../docs/getting-started.md#without-docker)), or leave out
+`--env-file .env` to start with the defaults, which serve only `/health`,
+`/ready` and the API page.
 
 Then open <http://localhost:8000/health> or the interactive docs at
 <http://localhost:8000/docs>.
@@ -74,7 +79,7 @@ a fake process, LLMs are scripted, and clocks are controllable.
 |---|---|---|
 | `app/main.py` | Functional | FastAPI app factory (`create_app`) and `app` instance. |
 | `app/api/` | Functional | Routers (`/health`, `/api/v1/runs`, `/audit`, `/usage`, `/conversations`, `/knowledge`, `/tools`, `/approvals`, `/integrations/slack`, `/metrics`, `/audio/*`, `/attachments/*`, `/vision/*` — the last three off by default). Auth, tenant and permission dependencies in `deps.py`. |
-| `app/core/` | Functional | Settings (env vars, `.env`), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness and shutdown (`lifecycle.py`), SQLite backups (`backup.py`). |
+| `app/core/` | Functional | Settings (see [Configuration](#configuration)), logging, SQLite helper (`db.py`), tenant ids (`tenancy.py`), outbound address checks (`net.py`), cache (`cache.py`), readiness and shutdown (`lifecycle.py`), SQLite backups (`backup.py`). |
 | `app/core/llm/` | Functional | Model provider abstraction: base interface, Ollama / OpenAI / Anthropic / Google adapters with tool calling, model routes, fallback, circuit breakers (`circuit.py`), embeddings, pricing. |
 | `app/observability/` | Functional | Request middleware (request id, timing, log line), run traces, Prometheus metrics, token and cost ledger (`usage.py`). |
 | `app/agents/` | Functional | Agent interface, LLM specialists, Reviewer, Guardian (rule-based), Browser, registry. |
@@ -91,9 +96,16 @@ a fake process, LLMs are scripted, and clocks are controllable.
 
 ## Configuration
 
-Environment variables and `.env`. Every secret can also come from a file
+Environment variables. Every secret can also come from a file
 (`<NAME>_FILE`), which suits Docker/Kubernetes secrets; setting both is an
-error.
+error. The complete list is in [docs/configuration.md](../docs/configuration.md).
+
+**Pass a `.env` file with `--env-file`.** Without it, the backend finds a `.env`
+in its working directory but takes only the settings of `app/core/config.py`
+from it: the Core table below, the feature switches except `SANDBOX_ENABLED`,
+`AUTH_MODE`, `RUNS_API_KEY`, `METRICS_TOKEN` and the two run limits. Everything
+else in the file, such as `DEFAULT_MODEL` and provider keys, is ignored without
+a message.
 
 ### Core
 
@@ -239,8 +251,8 @@ What a run does:
    agents, unique ids, no circular deps, ≤ `MAX_PLAN_TASKS`). Invalid plans
    are retried once with the error.
 2. **Dispatch** — a task starts when its deps succeed and receives their
-   outputs as data. Concurrent up to `MAX_PARALLEL_AGENTS`, bounded by
-   `AGENT_TASK_TIMEOUT_SECONDS`.
+   outputs as data. Concurrent up to `MAX_PARALLEL_AGENTS` in the whole
+   process, across all runs, bounded by `AGENT_TASK_TIMEOUT_SECONDS`.
 3. **Aggregate** — leaf task outputs form the result.
 4. **Review** — Reviewer checks the result against the objective
    (`{approved, summary, issues}`). A rejected result still completes.
@@ -281,8 +293,9 @@ call or approval request.
 ## Knowledge and memory (`app/knowledge/`, `app/memory/`)
 
 Off by default. Requires Qdrant + an embedding model.
-Every request names a tenant in `X-Tenant-ID` (1–64 chars: letters, digits,
-`_`, `.`, `-`). Another tenant's data answers `404`.
+In `shared_key` mode every request names a tenant in `X-Tenant-ID` (1–64 chars:
+letters, digits, `_`, `.`, `-`); in `api_keys` mode the tenant comes from the
+key. Another tenant's data answers `404`.
 
 - **`POST /api/v1/knowledge/documents?filename=...`** — PDF, background
   ingestion (extract → chunk → embed → Qdrant → `ready`). Password-protected
@@ -382,9 +395,9 @@ Setup + manifest: `integrations/slack/`. Tools: `slack.post_message`
 (`SLACK_EVENTS_ENABLED`) start runs for `SLACK_TENANT_ID` and post the result
 in the thread. Approval buttons in `SLACK_APPROVALS_CHANNEL` — only
 `SLACK_APPROVER_IDS` may press. Every inbound request verified by signature
-(≤ 5 min old). Known limits: per-agent permissions only (no per-tenant tool
-grants yet); approving does not resume the run that asked; threads are not
-mapped to conversations.
+(≤ 5 min old). Known limits: the whole workspace acts for one tenant
+(`SLACK_TENANT_ID`); approving does not resume the run that asked; threads are
+not mapped to conversations.
 
 ## Security and observability (`app/security/`, `app/observability/`)
 
@@ -426,11 +439,14 @@ each task). Each limit hit is logged, counted and audited
 ### Failure recovery
 
 - **Task retries** after provider outage/rate limit only (never after a
-  tool call or approval request, so an action is never repeated). Bounded by
-  `AGENT_TASK_RETRIES` + backoff.
+  tool call ran or was held for approval, so a retry never repeats an
+  action). Bounded by `AGENT_TASK_RETRIES` + backoff.
 - **Cancel** — `POST /runs/{id}/cancel`. Audited. `409` once finished.
 - **Resume** — `POST /runs/{id}/resume`. Starts a new run reusing succeeded
-  tasks. Audited. `409` for completed/in-progress/no-plan runs.
+  tasks. Audited. `409` for completed/in-progress/no-plan runs. **Can repeat
+  an action:** a task that did not succeed starts over, also when one of its
+  tool calls had already run. See
+  [Resume](../docs/execution-engine.md#resume).
 
 ### Token and cost tracking
 
@@ -588,12 +604,11 @@ shows error details.
 
 | Document | Contents |
 |---|---|
-| `../README.md` | Top-level startIN README: positioning, architecture, roadmap, limitations. |
+| `../README.md` | Front page of startIN. |
+| `../docs/README.md` | Index of the documentation: architecture, agents, orchestration, governance, API reference, configuration, security. |
 | `../docs/deployment.md` | Production runbook: release, deploy, upgrade, roll back, back up, restore, rotate secrets. |
 | `../docs/multimodal.md` | Phase 7 detail: consent, retention, error codes. |
 | `../docs/ocr-benchmark.md` | Tesseract and RapidOCR compared for image screening, and what the screening finds. |
 | `../docs/go-gateway-evaluation.md` | Decision not to adopt the Go gateway prototype. |
 | `../integrations/slack/README.md` | Slack app setup and security notes. |
 | `../prototypes/README.md` | Earlier prototypes kept for reference. |
-```
-

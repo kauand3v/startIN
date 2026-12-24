@@ -382,14 +382,14 @@ The [documentation index](docs/README.md) lists every page.
 |---|---|
 | **Done** | Orchestration, knowledge, memory, tools, approvals, security, observability, audio and image stages |
 | **In progress**, not on `main` | A new Control Center. A registry of governed agents. A record of operations, so that a resumed run does not repeat an action |
-| **Planned** | Documents as run input, streaming, PostgreSQL, more connectors |
-| **Blocked** | First release, until the `LICENSE` file is published. Several backends, until PostgreSQL is in place |
+| **Planned** | A first release, documents as run input, streaming, PostgreSQL, more connectors |
+| **Blocked** | Several backends, until PostgreSQL is in place |
 
 The [roadmap](docs/roadmap.md) covers every area and says when each milestone counts as done. What already changed is in the [changelog](CHANGELOG.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the set-up, the checks and what a change needs. Please open an issue before a large change while the [licence](#license) is being published.
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the set-up, the checks and what a change needs. Please open an issue before a large change. Contributions come in under the same [licence](LICENSE).
 
 ## Security
 
@@ -397,8 +397,6 @@ Do not report a vulnerability in a public issue. The repository has no private c
 
 ## License
 
-The owner has chosen the **MIT License** for the startIN Community Edition, which is the code in this repository.
-
-**It is not in force yet.** The `LICENSE` file follows once the copyright holder is confirmed. Until it is here, do not assume permission to use, copy or distribute the code.
+The startIN Community Edition, which is the code in this repository, is released under the [MIT License](LICENSE). Copyright (c) 2026 Kauan Oliveira.
 
 Dependencies, container images and models keep their own licences. Llama 3.1, which the Quickstart downloads, comes under Meta's.

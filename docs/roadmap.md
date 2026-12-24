@@ -1,0 +1,192 @@
+# Roadmap
+
+What is done, what is being built and what may come. Last reviewed on **23 December 2026** against `main` at `81bb73d`. Changes already made are in the [changelog](../CHANGELOG.md).
+
+Planned items are intentions, not promises, and have no dates.
+
+- [How to read the status](#how-to-read-the-status)
+- [At a glance](#at-a-glance)
+- [Agent runtime](#agent-runtime)
+- [Governance](#governance)
+- [Knowledge](#knowledge)
+- [Backend](#backend)
+- [Frontend](#frontend)
+- [Integrations](#integrations)
+- [Infrastructure](#infrastructure)
+- [Security](#security)
+- [Developer experience](#developer-experience)
+- [Next milestones and when they count as done](#next-milestones-and-when-they-count-as-done)
+
+## How to read the status
+
+| Status | Means |
+|---|---|
+| **Completed** | On `main`, covered by automated tests that pass in CI, and its behaviour was checked. |
+| **In progress** | Being written now, on a branch or a local copy. **Not on `main`, and not usable.** |
+| **Planned** | Intended, not started. |
+| **Blocked** | Cannot go on until the condition named in the table is met. |
+| **Under investigation** | Not decided whether or how to do it. |
+
+**Completed does not mean proven in production.** No deployment is documented. A note says when a part was only tested against simulated services.
+
+## At a glance
+
+| Phase | Theme | Status |
+|---|---|---|
+| 1 | Foundation: backend, model layer, Control Center, CI, containers | **Completed** |
+| 2 | Agent runtime: planning, orchestration, Reviewer, Guardian, Browser agent | **Completed** |
+| 3 | Knowledge and memory: documents, search, citations, conversations | **Completed** |
+| 4 | Tools: registry, connectors, Slack, approvals | **Completed** |
+| 5 | Security and observability: keys, roles, tenants, audit, traces, cost, sandbox | **Completed** |
+| 6 | Enterprise infrastructure: routing, breakers, cache, backups, production stack | **Completed** |
+| 7 | Multimodal: audio, images | **In progress**. 7.0 to 7.2b are completed and off by default. 7.3 has not started. |
+
+## Agent runtime
+
+| Item | Status | Notes |
+|---|---|---|
+| Planning, parallel execution, aggregation, review | **Completed** | |
+| Time and token limits, retries, cancel | **Completed** | |
+| Resume of failed and cancelled runs | **Completed** | [Can repeat an action](execution-engine.md#resume) of a task that had not succeeded |
+| Durable record of operations, so that a resume does not repeat an action | **In progress** | Written and tested on a local copy. Not merged. [Milestone](#actions-that-never-repeat) |
+| Runs that pause for an approval and then continue | **In progress** | Same work as above |
+| Streaming of progress and results | **Planned** | Clients poll today |
+| Custom agents through configuration | **Planned** | New agents need code today |
+| JavaScript rendering in the Browser agent | **Planned** | Static pages only today |
+
+## Governance
+
+| Item | Status | Notes |
+|---|---|---|
+| Grants per agent, permissions per tenant, schemas, approval of writes | **Completed** | |
+| Guardian on objectives, outputs, tool data and citations | **Completed** | |
+| Mandatory approval in runs that involve images | **Completed** | |
+| Registry of agents with owner, version, permissions, expiry and suspension | **In progress** | Written and tested on a local copy. Not merged. |
+| Revoking an approval, and a second person for approvals | **In progress** | Part of the operations record. Not merged |
+| Reviewer reads the text found in images | **Under investigation** | Design approved as optional, [step 4](multimodal-guardian-reviewer.md). Not started. |
+| Approval by several people, or by amount | **Under investigation** | |
+| Budgets that stop spending | **Planned** | Cost is recorded and not capped. Tokens per run can be capped. |
+
+## Knowledge
+
+| Item | Status | Notes |
+|---|---|---|
+| PDF ingestion, search, citations | **Completed** | Tested against a real Qdrant in CI |
+| Conversations and persistent runs | **Completed** | |
+| Documents as run input (phase 7.3) | **Planned** | Waits for the owner's go-ahead |
+| OCR for scanned documents, more formats | **Planned** | OCR exists for image screening only |
+| Retention rules for documents, conversations and runs | **Planned** | Only image attachments expire today |
+| Graph retrieval, episodic memory | **Under investigation** | |
+
+## Backend
+
+| Item | Status | Notes |
+|---|---|---|
+| REST API with a published schema | **Completed** | The schema does not declare every error status |
+| Four model providers, routes, fallback, breakers, cache | **Completed** | Tested against simulated responses, not live accounts |
+| Audio transcription, image attachments, images as input | **Completed** | Off by default. Simulated providers only |
+| Image screening with local OCR | **Completed** | Measured on synthetic images |
+| PostgreSQL persistence | **Planned** | [Milestone](#more-than-one-backend) |
+| Several backend replicas | **Blocked** | Needs PostgreSQL persistence and run coordination outside the process |
+| Real-time voice | **Under investigation** | Excluded from phase 7 |
+
+## Frontend
+
+| Item | Status | Notes |
+|---|---|---|
+| Health overview | **Completed** | The only working screen on `main` |
+| New Control Center with the startIN design | **In progress** | Written on a local copy. Not merged. [Milestone](#a-control-center-you-can-work-in) |
+| Read-only workspace route for it (`GET /api/v1/workspace`) | **In progress** | Same |
+| Screens for runs, approvals, documents, usage and audit | **In progress** | Part of the same work. Scope is confirmed when it is merged |
+| Removal of the simulated `/dashboard` | **Planned** | |
+
+## Integrations
+
+| Item | Status | Notes |
+|---|---|---|
+| Declared REST connectors | **Completed** | Generic. Tested end to end with a simulated application |
+| Slack: mentions, tools, approval buttons | **Completed** | Tested with simulated calls, not a live workspace |
+| Connectors for specific products, database tools | **Planned** | |
+| Marketplace for tools and agents, third-party agents | **Under investigation** | |
+
+## Infrastructure
+
+| Item | Status | Notes |
+|---|---|---|
+| Development and production Compose stacks | **Completed** | Both started and tested in CI |
+| Backup and restore | **Completed** | Exercised by the production smoke test |
+| Release workflow | **Completed**, never run | It cannot be called proven before a first tag |
+| First release | **Planned** | [Milestone](#first-release) |
+| Dashboards, alert rules, trace export | **Planned** | Metrics are exposed today |
+| Kubernetes manifests | **Under investigation** | |
+| Separate API gateway | **Under investigation** | A prototype was [evaluated](go-gateway-evaluation.md) and not adopted |
+| Performance and capacity measurements | **Planned** | None exist |
+
+## Security
+
+| Item | Status | Notes |
+|---|---|---|
+| Keys, roles, tenant isolation, audit, secrets from files | **Completed** | |
+| gVisor sandbox for code | **Completed** | CI replaces Docker with a simulated process. Validate it on your host |
+| Private channel to report vulnerabilities | **Blocked** | The owner has to enable it in the repository settings. See [SECURITY.md](../SECURITY.md) |
+| Rate limiting of requests | **Planned** | Work in progress is limited, requests per second are not |
+| User accounts, single sign-on, custom roles, keys over HTTP | **Planned** | |
+| Protection against DNS rebinding | **Planned** | |
+| External security review | **Planned** | |
+
+## Developer experience
+
+| Item | Status | Notes |
+|---|---|---|
+| CI on every pull request | **Completed** | Lint, format, tests, builds and both stacks |
+| Test that checks the documentation | **Completed** | Links, the README's CI badge and flag tree, the restore procedure |
+| Second documentation check in CI | **Planned** | `scripts/docs/check.py` compares the API reference and the settings with the code. It runs by hand today |
+| Documentation set, changelog, contribution guide | **Completed** when this page is on `main` | |
+| Licence | **Completed** when [`LICENSE`](../LICENSE) is on `main` | MIT, for the Community Edition |
+| Backend type check in CI | **Planned** | mypy reports 56 errors in 17 files with default settings |
+| One `.env` file that works for every setting | **Planned** | [Part of it is ignored today](configuration.md#where-to-set-them) without `--env-file` |
+| Clean-up of `prototypes/` | **Planned** | Issue [#2](https://github.com/kauand3v/startIN/issues/2) describes the old code |
+
+## Next milestones and when they count as done
+
+A milestone is complete when **every** line is true, on `main`, with the evidence in CI or written down.
+
+### Actions that never repeat
+
+- Every tool call that can change something has a durable record before it is sent.
+- Resuming a run after a crash, at any point, does not send an action again when nobody can tell whether it happened. The page says *at most once*, and never *exactly once*, for services without idempotency keys. A test stops the process between sending and recording, and checks it.
+- An action whose outcome is unknown is shown as unknown and waits for a person.
+- A run that waited for an approval continues after it, also when the backend was restarted in between.
+- [Execution engine](execution-engine.md#resume) and [Governance](governance.md#approvals-and-the-run) describe the new behaviour, and their warnings are gone.
+
+### A Control Center you can work in
+
+- A person can sign in, start a run, follow it, read the result with its citations and decide an approval, against a real backend.
+- API keys never reach the browser's JavaScript.
+- Every number on the screen comes from the backend. Nothing is simulated.
+- Errors, empty lists and a stopped backend each have a state of their own.
+- The main flows have automated browser tests, and keyboard and contrast checks pass.
+- Screenshots and [Frontend](frontend.md) are replaced in the same merge.
+
+### First release
+
+- `LICENSE` exists with the MIT text and the confirmed copyright holder, and the package metadata agrees with it.
+- A private channel for vulnerability reports is open.
+- A tag ran `release.yml` to the end, and both images can be pulled by the documented audience.
+- The production stack was started from the **published** images by following [Deployment](deployment.md), on a clean server.
+- At least one run per provider was made with a real account, and the result is written down.
+- The changelog section carries the version and the date.
+
+### Documents as run input (phase 7.3)
+
+- The owner has approved the scope.
+- Limits, consent and retention are at least as strict as for images.
+- Text extracted from a document passes the Guardian before a model reads it.
+- Off by default, with tests for each refusal.
+
+### More than one backend
+
+- PostgreSQL holds everything SQLite holds, with a documented migration.
+- Two backends on one database do not mark each other's runs as interrupted, and share limits and cancellation.
+- Stopping one of them during a run loses no completed work.
+- The one-process warnings in [Architecture](architecture.md#boundaries) and [Deployment](deployment.md#scaling) are gone.

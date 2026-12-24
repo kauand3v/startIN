@@ -1,0 +1,55 @@
+{
+  "connectors": [
+    {
+      "name": "backoffice",
+      "description": "Aurora Coffee back office (fictional demo service)",
+      "base_url": "http://127.0.0.1:8099",
+      "allow_private_network": true,
+      "timeout_seconds": 10,
+      "operations": [
+        {
+          "name": "list_stores",
+          "description": "List the stores with city, opening date and status.",
+          "method": "GET",
+          "path": "/stores",
+          "read_risk": "low"
+        },
+        {
+          "name": "get_inventory",
+          "description": "Stock of one store. store_id is one of: lisbon, porto, braga.",
+          "method": "GET",
+          "path": "/stores/{store_id}/inventory",
+          "read_risk": "low",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "store_id": {"type": "string", "enum": ["lisbon", "porto", "braga"]}
+            },
+            "required": ["store_id"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "publish_announcement",
+          "description": "Publish an announcement to every store team.",
+          "method": "POST",
+          "path": "/announcements",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "title": {"type": "string", "minLength": 1, "maxLength": 120},
+              "message": {"type": "string", "minLength": 1, "maxLength": 600}
+            },
+            "required": ["title", "message"],
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  ],
+  "permissions": {
+    "analyst": ["backoffice.list_stores", "backoffice.get_inventory"],
+    "creative": ["backoffice.publish_announcement"]
+  },
+  "requires_approval": {}
+}
