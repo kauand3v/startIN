@@ -99,8 +99,8 @@ No performance figures of the platform have been published. The evaluation of th
 - README rewritten for startIN. ([#15])
 - Design decision on images, the Guardian and the Reviewer. ([#22])
 - Documentation aligned with the code of Phases 1 to 7.2b. ([#24])
-- [MIT License](LICENSE) for the Community Edition.
-- A documentation set in `docs/`, a Portuguese README, this changelog, the roadmap, contribution and security guides, a register of badges and a maintenance policy. Statements that did not match the code were corrected. They are listed in the [audit](STARTIN_DOCUMENTATION_AUDIT.md).
+- [MIT License](LICENSE) for the Community Edition. ([#28])
+- A documentation set in `docs/`, a Portuguese README, this changelog, the roadmap, contribution and security guides, a register of badges and a maintenance policy. Statements that did not match the code were corrected. They are listed in the [audit](STARTIN_DOCUMENTATION_AUDIT.md). ([#28])
 
 ### Removed
 
@@ -141,3 +141,4 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#25]: https://github.com/kauand3v/startIN/pull/25
 [#26]: https://github.com/kauand3v/startIN/pull/26
 [#27]: https://github.com/kauand3v/startIN/pull/27
+[#28]: https://github.com/kauand3v/startIN/pull/28

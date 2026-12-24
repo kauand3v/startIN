@@ -5,7 +5,7 @@ What the documentation work of 23 and 24 December 2026 delivered, how it was che
 | | |
 |---|---|
 | **Baseline** | `main` at `81bb73d` |
-| **State of this work** | Two local commits, made at the owner's request: `0c2d829` with `README.md` alone, and the next one with everything else. **Nothing was pushed** |
+| **State of this work** | Delivered in pull request [#28](https://github.com/kauand3v/startIN/pull/28), for the owner to review and merge |
 | **Application code changed** | None. Only documentation, images and three helper scripts |
 
 ## Decision the owner has to make
@@ -114,7 +114,6 @@ This is a check of the evidence in the repository, not legal advice.
 
 | What | Consequence | What settles it |
 |---|---|---|
-| Commit `0c2d829` holds `README.md` alone, so 28 of its links and images lead nowhere until the commit after it | Whoever checks out that single commit sees broken images | Push both commits together |
 | The path of the Quickstart was never recorded with a real model in Docker | A first user may find a problem that no test shows | One run on a machine with Docker, written down |
 | `KoreAI` is still the name in the interface, in the agents' prompts, in the image names and in the package metadata | Two names for one product. Another company sells an agent platform called Kore.ai | A decision on the rename before the first release |
 | The governance and interface work are finished or in progress outside `main` | Both touch pages of this work. The READMEs describe `main` without them | [What to change then](#when-the-governance-work-is-merged) |
