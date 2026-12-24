@@ -35,6 +35,7 @@ from app.orchestration import (
     RunAttachment,
     RunStatus,
 )
+from tests.governance.conftest import definition, governance
 
 from .conftest import FakeAgent, ScriptedClient
 from .test_engine_knowledge import APPROVED, plan_json
@@ -372,6 +373,30 @@ def test_consent_withdrawn_between_tasks_stops_the_images():
     t2 = run.task("t2")
     assert t2.status.value == "failed" and "no longer accepted" in t2.error
     assert t2.attempts == 0
+
+
+def test_a_later_task_whose_agent_lost_the_images_does_not_get_them():
+    """The plan was checked before; a run that waited can go on much later,
+    under another registration."""
+    planner = ScriptedClient(
+        [plan_json(("t1", "analyst", "look", []), ("t2", "creative", "draw", ["t1"]))]
+    )
+    seeing = definition(data_scope=["images"])
+
+    async def then_lose(task):
+        orch.governance = governance({"analyst": seeing, "creative": definition()})
+        return "seen"
+
+    analyst, creative = SeeingAgent("analyst", then_lose), SeeingAgent("creative")
+    orch = orchestrator(
+        [analyst, creative],
+        planner=planner,
+        governance=governance({"analyst": seeing, "creative": seeing}),
+    )
+    run = asyncio.run(orch.run("o", tenant_id="acme", attachments=[A1], actor="key:1"))
+
+    assert run.status is RunStatus.FAILED and creative.tasks == []
+    assert run.task("t2").error == "agent 'creative' may no longer be given its images"
 
 
 def test_text_runs_never_ask_for_consent():

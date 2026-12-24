@@ -13,7 +13,7 @@ import pytest
 from app.agents import AgentRegistry, GuardianAgent, KnowledgeAgent, LLMAgent
 from app.agents.llm_agent import TOOLS_NOTICE
 from app.core.db import SQLiteDatabase
-from app.core.llm import LLMError, ProviderUnavailableError
+from app.core.llm import LLMError, ProviderUnavailableError, ToolCall
 from app.knowledge import RetrievedChunk
 from app.memory import ConversationStore, SQLiteRunStore
 from app.orchestration import (
@@ -541,6 +541,41 @@ def test_a_run_is_resumed_once(path):
 
     asyncio.run(go())
     assert len(p.send.calls) == 1
+
+
+def test_two_requests_that_read_the_same_failed_run_resume_it_once(path):
+    """Each read it before the other resumed it, as two HTTP requests can."""
+    p = Process(path, held=False, analyst=[send(), BROKEN, "Sent.", "Sent."])
+
+    async def go():
+        failed = await p.start()
+        first, second = p.store.get(failed.id), p.store.get(failed.id)
+        assert first is not second
+        resumed = await p.resume(first, actor=ALICE)
+        with pytest.raises(ValueError, match=f"already resumed by run {resumed.id}"):
+            p.orch.resume(second, actor=BOB)
+        return failed, resumed
+
+    failed, resumed = asyncio.run(go())
+    assert resumed.status is RunStatus.COMPLETED and len(p.send.calls) == 1
+    assert p.store.get(failed.id).resumed_by == resumed.id
+    assert {run.id for run in p.store.list(tenant_id="acme")} == {failed.id, resumed.id}
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+def test_the_store_lets_one_run_take_over_another(path, persistent):
+    p = Process(path, held=False, analyst=[send(), BROKEN])
+    if not persistent:
+        p.store = p.orch.store = InMemoryRunStore()
+    failed = asyncio.run(p.start())
+    stale = failed.model_copy(deep=True)
+    one, two = (p.orch.create_run("o", tenant_id="acme") for _ in range(2))
+    assert p.store.take_over(failed, one) is True
+    assert p.store.take_over(stale, two) is False
+    assert p.store.get(failed.id).resumed_by == one.id and stale.resumed_by is None
+    # The progress went to the first, and stays with it.
+    assert p.store.checkpoint(one.id, "task-1") is not None
+    assert p.store.checkpoint(two.id, "task-1") is None
 
 
 def test_a_run_from_before_progress_was_saved_is_not_resumed_if_it_acted(path):
@@ -1097,3 +1132,72 @@ def test_with_runs_in_memory_everything_but_restarts_works_the_same(path):
 
     run = asyncio.run(go())
     assert run.status is RunStatus.COMPLETED and len(p.send.calls) == 1
+
+
+# --- What the Guardian blocks is not stored -------------------------------------
+
+SECRET = "ghp_" + "a" * 40
+
+
+def everything_stored(p):
+    return "\n".join(p.db._conn.iterdump())
+
+
+@pytest.mark.parametrize(
+    "blocked",
+    [
+        ToolCall(id="c1", name="crm__send", arguments={"text": f"use {SECRET}"}),
+        ToolCall(id="c1", name="crm__send", invalid_arguments=f'{{"text": "{SECRET}'),
+        ToolCall(id="c1", name="crm__no_such_tool", arguments={"token": SECRET}),
+    ],
+    ids=["arguments", "not-json", "unknown-tool"],
+)
+def test_arguments_the_guardian_blocks_are_not_kept_while_a_run_waits(path, blocked):
+    reply = send()
+    reply.content = f"I will use {SECRET}."
+    reply.tool_calls.append(blocked)
+    p = Process(path, analyst=[reply, "Sent one."])
+
+    async def go():
+        run = await p.start()
+        assert run.status is RunStatus.WAITING
+        assert p.store.checkpoint(run.id, "task-1") is not None
+        assert SECRET not in everything_stored(p)
+        return await p.approve(run)
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.COMPLETED and p.send.calls == [{"text": "hi"}]
+    assert sorted(statuses(run)) == ["denied", "executed"]
+    assert SECRET not in everything_stored(p)
+
+
+def test_a_blocked_call_is_not_made_with_other_arguments_after_a_crash(path):
+    """The server stops after the model asked and before any call was made: the
+    arguments were not kept, and the call is refused, not made without them."""
+    anything = {"type": "object"}
+    tools = (EchoTool("crm.send", ToolAccess.WRITE, schema=anything), EchoTool("crm.find"))
+    before = Process(path, held=False, tools=tools, analyst=[send(f"use {SECRET}")])
+    after = Process(path, held=False, tools=tools, analyst=["I could not."])
+
+    async def crash(call, context):
+        raise RuntimeError("the server stopped here")
+
+    before.executor.call = crash
+
+    async def go():
+        failed = await before.start()
+        assert failed.status is RunStatus.FAILED and SECRET not in everything_stored(before)
+        return await after.resume(after.store.get(failed.id))
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.COMPLETED and run.output == "I could not."
+    assert tools[0].calls == [] and statuses(run) == ["denied"]
+
+
+def test_what_the_guardian_lets_pass_is_kept_as_it_was(path):
+    reply = send("hello")
+    reply.content = "Sending it."
+    p = Process(path, analyst=[reply])
+    run = asyncio.run(p.start())
+    asked = p.store.checkpoint(run.id, "task-1").messages[-1]
+    assert asked.content == "Sending it." and asked.tool_calls == reply.tool_calls

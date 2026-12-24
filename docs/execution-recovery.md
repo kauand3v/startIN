@@ -229,7 +229,9 @@ sent: when it is approved, and before each new attempt.
 
 Before a run goes on, its agent, its tenant, its requester and the data that the
 saved conversation holds (documents, earlier messages, images) are checked as
-well. The progress of one agent or tenant is never given to another.
+well. A later task whose agent may no longer be given the images of the run fails
+instead of getting them. The progress of one agent or tenant is never given to
+another.
 
 ## Resuming a run
 

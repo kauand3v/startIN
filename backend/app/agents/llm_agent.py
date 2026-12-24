@@ -266,10 +266,7 @@ class _ToolTurns:
             TaskCheckpoint(
                 agent=self.agent,
                 tenant_id=self.task.tenant_id,
-                messages=[
-                    message.model_copy(update={"images": []}) if message.images else message
-                    for message in self.messages
-                ],
+                messages=[self._to_store(message) for message in self.messages],
                 image_message=self.image_message,
                 calls_before=self.calls_before,
                 turn=self.turn,
@@ -278,6 +275,11 @@ class _ToolTurns:
                 has_history=bool(self.task.history),
             )
         )
+
+    def _to_store(self, message: Message) -> Message:
+        if message.tool_calls:
+            return self.toolbox.storable(message)
+        return message.model_copy(update={"images": []}) if message.images else message
 
     async def make_calls(self, usage: Usage) -> None:
         """Make the calls of this turn that have no outcome yet, and answer the

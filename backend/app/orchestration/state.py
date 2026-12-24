@@ -472,9 +472,10 @@ class RunStore(Protocol):
         gets ``True``, and the run is ``running`` from then on."""
         ...
 
-    def take_over(self, source: Run, run: Run) -> None:
+    def take_over(self, source: Run, run: Run) -> bool:
         """Record together that ``run`` resumes ``source`` and has its tasks'
-        saved progress."""
+        saved progress. ``False``, with nothing recorded, when another run
+        already resumes it, whatever this copy of ``source`` says."""
         ...
 
     def save_checkpoint(self, run_id: str, task_id: str, checkpoint: TaskCheckpoint) -> None: ...
@@ -536,11 +537,15 @@ class InMemoryRunStore:
         run.go_on()
         return True
 
-    def take_over(self, source: Run, run: Run) -> None:
-        source.resumed_by = run.id
+    def take_over(self, source: Run, run: Run) -> bool:
+        stored = self._runs.get(source.id, source)
+        if stored.resumed_by is not None:
+            return False
+        stored.resumed_by = source.resumed_by = run.id
         self.update(run)
         for run_id, task_id in [key for key in self._checkpoints if key[0] == source.id]:
             self._checkpoints[run.id, task_id] = self._checkpoints.pop((run_id, task_id))
+        return True
 
     def save_checkpoint(self, run_id: str, task_id: str, checkpoint: TaskCheckpoint) -> None:
         self._checkpoints[run_id, task_id] = checkpoint

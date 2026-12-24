@@ -165,11 +165,7 @@ async def start_run(
     if idempotency_key is not None:
         request_key = digest(["runs", tenant_id, principal.id, idempotency_key])
         request_digest = digest(body.model_dump(mode="json"))
-        started = orchestrator.store.find_request(request_key)
-        if started is not None:
-            if started.request_digest != request_digest:
-                raise HTTPException(422, "this Idempotency-Key was used with another request")
-            response.headers["Idempotent-Replayed"] = "true"
+        if started := _replayed(orchestrator, response, request_key, request_digest):
             return started
     if body.agent is not None and body.agent not in orchestrator.agents:
         available = ", ".join(orchestrator.agents_for(tenant_id))
@@ -194,6 +190,10 @@ async def start_run(
         if body.attachments
         else None
     )
+    # Reading the attachments let other requests be served, and the same one may
+    # have started its run meanwhile. Nothing is awaited from here to the start.
+    if started := _replayed(orchestrator, response, request_key, request_digest):
+        return started
     _check_capacity(orchestrator, settings, metrics, tenant_id)
     try:
         run = orchestrator.submit(
@@ -216,6 +216,24 @@ async def start_run(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return run
+
+
+def _replayed(
+    orchestrator: Orchestrator,
+    response: Response,
+    request_key: str | None,
+    request_digest: str | None,
+) -> Run | None:
+    """The run that this same request already started, if any."""
+    if request_key is None:
+        return None
+    started = orchestrator.store.find_request(request_key)
+    if started is None:
+        return None
+    if started.request_digest != request_digest:
+        raise HTTPException(422, "this Idempotency-Key was used with another request")
+    response.headers["Idempotent-Replayed"] = "true"
+    return started
 
 
 def _check_capacity(

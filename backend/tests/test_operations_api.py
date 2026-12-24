@@ -1,6 +1,9 @@
 """Waiting runs, operations, revoked approvals and repeated requests over HTTP.
 Agents call tools through a scripted model; tools are fakes."""
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from app.agents import AgentRegistry, LLMAgent
@@ -263,6 +266,27 @@ def test_the_same_request_again_gets_the_same_run(make):
     assert again.headers["Idempotent-Replayed"] == "true"
     assert again.json()["status"] == "completed"
     assert different.status_code == 422 and "another request" in different.json()["detail"]
+
+
+def test_two_requests_at_once_with_images_start_one_run(make, monkeypatch):
+    """Images are looked up while other requests are served: both find no run yet."""
+    both = asyncio.Barrier(2)
+
+    async def meet(*args, **kwargs):
+        await both.wait()
+        return []
+
+    monkeypatch.setattr("app.api.routes.runs.resolve_attachments", meet)
+    world = make(["One.", "Two."])
+    with world.client(runs_api_max_active=1) as c, ThreadPoolExecutor(2) as pool:
+        answers = list(
+            pool.map(lambda _: start(c, world.member, "abc", attachments=["a" * 32]), range(2))
+        )
+        wait(c, answers[0].json()["id"], bearer(world.member))
+        listed = c.get(RUNS, headers=bearer(world.member)).json()
+    assert [r.status_code for r in answers] == [202, 202] and len(listed) == 1
+    assert {r.json()["id"] for r in answers} == {listed[0]["id"]}
+    assert sorted(r.headers.get("Idempotent-Replayed", "") for r in answers) == ["", "true"]
 
 
 def test_a_key_belongs_to_who_used_it(make):

@@ -68,7 +68,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
-from app.core.llm import ToolCall, ToolDefinition
+from app.core.llm import Message, ToolCall, ToolDefinition
 from app.observability.tracing import span
 from app.security.audit import AuditLog, AuditOutcome
 from app.security.tenants import TenantPermissions
@@ -106,6 +106,9 @@ from .schema import argument_errors
 logger = logging.getLogger(__name__)
 
 _DESCRIPTION_FOR_PLANNER = 120
+#: Stand in a stored conversation for what the Guardian blocks in it.
+ARGUMENTS_WITHHELD = "[arguments withheld by the Guardian]"
+_TEXT_WITHHELD = "[withheld by the Guardian]"
 #: How long a call in progress may still answer once its task is being stopped.
 INTERRUPTED_GRACE_SECONDS = 3.0
 #: Attempts at writing down how an operation ended, and the wait between them.
@@ -305,6 +308,10 @@ class ToolExecutor:
             return _denied(call.name, f"tool {call.name!r} is not available to this agent")
         if (refused := self._not_served(tool, context)) is not None:
             return refused
+        if call.invalid_arguments == ARGUMENTS_WITHHELD:
+            record = _denied(tool.name, "blocked by guardian: its arguments were not kept")
+            record.arguments_withheld = True
+            return record
         if call.invalid_arguments is not None:
             return _denied(tool.name, "arguments are not a JSON object")
         refused, decision = self._precheck(tool, call.arguments, context)
@@ -547,7 +554,7 @@ class ToolExecutor:
         to the agent, else ``None``; and what the agent policy decided."""
         findings = (
             self.guard.check_tool_data(
-                json.dumps(arguments, ensure_ascii=False),
+                _as_text(arguments),
                 target="tool_arguments",
                 task_id=context.task_id,
             )
@@ -961,6 +968,11 @@ def _in_the_way(operation: Operation) -> str:
     )
 
 
+def _as_text(arguments: dict[str, Any]) -> str:
+    """Arguments as the Guardian reads them."""
+    return json.dumps(arguments, ensure_ascii=False)
+
+
 def _denied(tool: str, error: str, arguments: dict[str, Any] | None = None) -> ToolCallRecord:
     return ToolCallRecord(
         tool=tool,
@@ -1049,6 +1061,26 @@ class AgentToolbox:
         """The tool name for a name the model used (``crm__find`` -> ``crm.find``)."""
         tool = self.executor.registry.by_model_name(name)
         return tool.name if tool is not None else name
+
+    def storable(self, message: Message) -> Message:
+        """``message``, in which the model asked for tool calls, without what
+        the Guardian blocks. A call that loses its arguments this way is still
+        refused when it is made from the stored message."""
+        guard = self.executor.guard
+        if guard is None:
+            return message
+
+        def blocked(text: str) -> bool:
+            return bool(guard.check_tool_data(text, target="tool_arguments"))
+
+        calls = [
+            call.model_copy(update={"arguments": {}, "invalid_arguments": ARGUMENTS_WITHHELD})
+            if blocked(call.invalid_arguments or _as_text(call.arguments))
+            else call
+            for call in message.tool_calls
+        ]
+        content = _TEXT_WITHHELD if blocked(message.content) else message.content
+        return message.model_copy(update={"content": content, "tool_calls": calls})
 
     async def call(self, call: ToolCall, context: ToolContext) -> ToolCallRecord:
         return await self.executor.call(call, context.model_copy(update={"agent": self.agent}))

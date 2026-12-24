@@ -160,7 +160,7 @@ Each call leaves a record on its task with the tool, arguments, status, result o
 
 The record of a call that can write, or that a person had to approve, also has an `operation_id`. It names the entry in the [journal of operations](execution-recovery.md#operations-and-their-states), which is written before the call is sent and keeps a retry, a resume or a restart from sending it twice.
 
-Arguments or results that the Guardian blocks are withheld from the record too (`arguments_withheld`, `result_withheld`).
+Arguments or results that the Guardian blocks are withheld from the record too (`arguments_withheld`, `result_withheld`), and from the saved progress of the task.
 
 ## Human approval
 

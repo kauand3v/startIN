@@ -623,6 +623,9 @@ class Orchestrator:
         :meth:`drain` has started. ``before_start`` is as for :meth:`submit`.
         """
         self._check_accepting()
+        if (stored := self.store.get(source.id)) is not None:
+            # The caller may have read it before another request resumed it.
+            source.resumed_by = stored.resumed_by
         self.check_resumable(source)
         self.check_images(source.attachments, agent=None, tenant_id=source.tenant_id)
         run = self.create_run(
@@ -639,7 +642,10 @@ class Orchestrator:
             return run
         in_progress = [t.id for t in source.tasks if self._saved(source, t) is not None]
         run.resume_from(source, in_progress=in_progress)
-        self.store.take_over(source, run)
+        if not self.store.take_over(source, run):
+            run.fail("not started: another run already resumes the same run")
+            self._persist(run)
+            raise ValueError("run was already resumed by another run")
         if self.audit is not None:
             self.audit.record(
                 "run.resumed",
@@ -1503,7 +1509,7 @@ class Orchestrator:
     ) -> None:
         goes_on = state.status is TaskStatus.WAITING
         saved = self.store.checkpoint(run.id, state.id) if self.tools is not None else None
-        if (problem := self._cannot_go_on(run, state, saved)) is not None:
+        if (problem := self._cannot_go_on(run, state, saved, images)) is not None:
             if not goes_on:
                 state.start()
             state.fail(problem)
@@ -1634,11 +1640,21 @@ class Orchestrator:
             state.latency_ms or 0,
         )
 
-    def _cannot_go_on(self, run: Run, state: TaskState, saved: TaskCheckpoint | None) -> str | None:
+    def _cannot_go_on(
+        self,
+        run: Run,
+        state: TaskState,
+        saved: TaskCheckpoint | None,
+        images: list[ImageInput],
+    ) -> str | None:
         """Why the task may not run, or go on from ``saved``, as things are now.
         Whether its agent may work at all is checked with every attempt."""
         if state.agent not in self.agents:
             return f"agent {state.agent!r} is no longer available"
+        # The plan was checked when the run started. One that waited goes on
+        # with the agents as they are registered now.
+        if images and not self._allows_data(state.agent, DataScope.IMAGES):
+            return f"agent {state.agent!r} may no longer be given its images"
         if saved is None:
             if state.status is TaskStatus.WAITING:
                 return "its saved progress is missing, so it cannot go on"

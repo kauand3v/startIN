@@ -127,8 +127,11 @@ class SQLiteRunStore:
         self.save(run)
         return True
 
-    def take_over(self, source: Run, run: Run) -> None:
+    def take_over(self, source: Run, run: Run) -> bool:
         with self._db.transaction():
+            stored = self._db.query_one("SELECT data FROM runs WHERE id = ?", (source.id,))
+            if stored is not None and _load(stored).resumed_by is not None:
+                return False
             source.resumed_by = run.id
             self._write(source)
             self._write(run)
@@ -136,6 +139,7 @@ class SQLiteRunStore:
                 "UPDATE run_checkpoints SET run_id = ? WHERE run_id = ?", (run.id, source.id)
             )
         self._live[run.id] = run
+        return True
 
     def save_checkpoint(self, run_id: str, task_id: str, checkpoint: TaskCheckpoint) -> None:
         self._db.execute(
