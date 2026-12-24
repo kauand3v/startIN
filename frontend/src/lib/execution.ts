@@ -188,11 +188,39 @@ export function concurrency(
   });
 }
 
-/** Calls that already ran in tasks that would start over: a resume may repeat them. */
-export function repeatableCalls(run: Run) {
+/**
+ * What a resume may do a second time: the calls of tasks that would start over,
+ * and why each one counts. The record of a call that was held for a person does
+ * not change when it is approved. Only its approval says what became of it.
+ */
+export function repeatableCalls(run: Run, approvals: Approval[] | undefined, now = Date.now()) {
   return run.tasks
     .filter((task) => task.status !== "succeeded")
-    .flatMap((task) => task.tool_calls.filter((call) => call.status === "executed").map((call) => ({ task, call })));
+    .flatMap((task) =>
+      task.tool_calls.flatMap((call) => {
+        const approval = approvals?.find(({ id }) => id === call.approval_id);
+        const why = whyRepeated(call.status === "pending_approval" ? (approval ? approvalStatus(approval, now) : "lost") : call.status);
+        return why ? [{ task, call, why }] : [];
+      }),
+    );
+}
+
+function whyRepeated(status: string): string | null {
+  switch (status) {
+    case "denied":
+    case "rejected":
+    case "expired":
+    case "revoked":
+      return null;
+    case "executed":
+      return "it ran";
+    case "pending":
+      return "it waits for a decision, and can still be approved";
+    case "lost":
+      return "it was held for a decision that cannot be read here";
+    default:
+      return "it may have had an effect";
+  }
 }
 
 /** Only a failed or cancelled run with a plan can be resumed (the backend checks it again). */

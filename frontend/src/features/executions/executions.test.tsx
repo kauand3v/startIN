@@ -144,6 +144,24 @@ describe("what can be done with an execution", () => {
     expect(backend.to(RESUME)).toHaveLength(1);
   });
 
+  it("warns before resuming when a held call was approved since, and when nobody knows whether it resumed", async () => {
+    const failed = run({
+      status: "cancelled", output: null, review: null,
+      tasks: [task({ id: "t1", status: "failed", tool_calls: [{ id: "c", tool: "crm.add_note", status: "pending_approval", approval_id: "ap-9" }] })],
+    });
+    server({
+      details: [failed],
+      approvals: [approval({ id: "ap-9", status: "executed" })],
+      routes: { [RESUME]: problem(504, "The startIN backend did not answer in time.", "backend_timeout") },
+    });
+    const { user } = show(<Execution id="run-1" />);
+    await user.click(await screen.findByRole("button", { name: "Resume" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Resume this execution?" });
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("crm.add_note, by Analyst: it ran"));
+    await user.click(within(dialog).getByRole("button", { name: "Resume anyway" }));
+    expect(await within(dialog).findByText(/The new execution may have started anyway/)).toBeVisible();
+  });
+
   it.each([
     ["completed", run()],
     ["without a plan", run({ status: "failed", plan: null, tasks: [], output: null, review: null })],

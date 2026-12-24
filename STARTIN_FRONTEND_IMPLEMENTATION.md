@@ -7,7 +7,7 @@ production. The state before it is in [STARTIN_FRONTEND_AUDIT.md](STARTIN_FRONTE
 |---|---|
 | **State** | Pull request [#29](https://github.com/kauand3v/startIN/pull/29). **Not deployed anywhere** |
 | **Runs against** | The real backend. No screen of the product holds sample data |
-| **Checked by** | 315 unit and component tests, 32 browser tests against the real backend, and the backend's own suite. See [STARTIN_TEST_REPORT.md](STARTIN_TEST_REPORT.md) |
+| **Checked by** | 323 unit and component tests, 33 browser tests against the real backend, and the backend's own suite. See [STARTIN_TEST_REPORT.md](STARTIN_TEST_REPORT.md) |
 | **Not checked** | Signing in to the Docker image. A real model was used by hand only |
 
 ## What was implemented
@@ -28,7 +28,8 @@ behind each one in [STARTIN_API_MAPPING.md](STARTIN_API_MAPPING.md).
 
 Each of these was used in a browser against the real backend, with a scripted model.
 
-- **Objectives**: write, send, follow, cancel, resume. Sending twice gives one execution.
+- **Objectives**: write, send, follow, cancel, resume. A double click gives one execution. When no
+  answer comes, the page says that the execution may have started anyway.
 - **Executions**: history with status and text filters, tasks, dependencies, timeline, tool calls,
   retries, review, citations, tokens and cost. Download as text or JSON.
 - **Orchestration**: the plan as a graph or a timeline, with what each task did.
@@ -66,7 +67,7 @@ None of these is simulated. The interface says what is missing, or leaves the co
 | Paging of executions | The 100 latest |
 | Users, keys and roles over the API | Keys come from the command line |
 | Memory that can be listed or edited, apart from conversations | Only conversations are shown |
-| Idempotent resume | The interface warns when tools that already ran would run again |
+| Idempotent start and resume | After a lost answer, the interface says that the execution may have started. Before a resume, it names the tools that ran, may have run, or can still be approved |
 
 ## Changes to the backend
 

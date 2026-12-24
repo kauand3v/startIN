@@ -34,7 +34,8 @@ export function Providers({ children }: { children: ReactNode }) {
     setSignedOutHandler(() => {
       client.clear();
       useUi.getState().setCurrentRun(undefined);
-      useComposer.getState().set({ agent: null, conversation: null, images: [] });
+      const { objective, reset } = useComposer.getState();
+      reset({ objective });
       router.refresh();
     });
     return () => setSignedOutHandler(() => {});

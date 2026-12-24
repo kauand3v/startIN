@@ -73,7 +73,7 @@ Every path is under `/api/v1`. "Every" is how often it is read again while the t
 
 | What | Route | Permission | Flag |
 |---|---|---|---|
-| Execute an objective | `POST /runs` with an `Idempotency-Key` | `runs:write` | `RUNS_API_ENABLED` |
+| Execute an objective | `POST /runs` | `runs:write` | `RUNS_API_ENABLED` |
 | The execution and its tasks | `GET /runs/{id}`, every second in progress | `runs:read` | `RUNS_API_ENABLED` |
 | Live activity | `GET /runs/{id}/trace`, every second in progress | `runs:read` | `RUNS_API_ENABLED` |
 | Cancel, Resume | `POST /runs/{id}/cancel`, `/resume` | `runs:write` | `RUNS_API_ENABLED` |
@@ -117,9 +117,13 @@ Every path is under `/api/v1`. "Every" is how often it is read again while the t
 | `502`, `503`, `504`, no answer | A banner on every page: the backend cannot be reached, and what is shown may be out of date. What was read stays on the screen |
 
 Reads are tried again twice when there was no answer. **A change is never sent again by itself.** The
-composer keeps its `Idempotency-Key` until the backend answers, so pressing Execute again after a lost
-answer finds the same execution. Approving, denying, cancelling and resuming have no such key: while
-one is on its way, the same press again waits for its answer instead of sending another.
+same press while one is on its way sends nothing more.
+
+When no answer comes back to Execute or Resume, the execution may have started or not. **The backend on
+`main` cannot tell a repeated request from a new one**, so the interface says that nobody knows, and asks
+to look at the executions first. It already sends an `Idempotency-Key`, the same for every try of one
+draft. `main` ignores it. The governance work reads it, and there a second try finds the first execution.
+That was read in its code and not tested with this interface.
 
 ## Prepared for the governance work
 

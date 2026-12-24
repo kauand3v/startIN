@@ -1,6 +1,7 @@
 "use client";
 
 import { FileText, ImagePlus, Paperclip, Play, X } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { Spinner } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { COMPOSER_ID } from "@/features/palette/use-shortcuts";
 import { api, ApiError } from "@/lib/api/client";
 import { keys, useCan, useStartRun, useVisionNotice, useWorkspace } from "@/lib/api/queries";
-import type { Run } from "@/lib/api/schemas";
+import type { Attachment, Run } from "@/lib/api/schemas";
 import { agentLabel, formatBytes, formatNumber, shortId } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useComposer } from "@/stores/composer";
@@ -28,22 +29,18 @@ export function Composer({ onStarted, className }: { onStarted: (run: Run) => vo
   const start = useStartRun();
   const client = useQueryClient();
   const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(0);
+  const { sending, uploading, error, unsure } = draft;
   const [askConsent, setAskConsent] = useState(false);
   const [dragging, setDragging] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const pdfInput = useRef<HTMLInputElement>(null);
-  // A double click can arrive before the answer to its first half is drawn. Until when to ignore it.
-  const quietUntil = useRef(0);
 
   const imagesOn = Boolean(workspace?.features.image_input && canAttach);
   const documentsOn = Boolean(workspace?.features.knowledge && canUpload);
   const imageLimit = workspace?.limits.images_per_run ?? 0;
   const maxChars = workspace?.limits.objective_max_chars ?? null;
   const notice = useVisionNotice(imagesOn && draft.images.length > 0);
-  const sending = start.isPending;
   const length = draft.objective.length;
 
   // Grows with the text, up to a third of the screen.
@@ -67,76 +64,86 @@ export function Composer({ onStarted, className }: { onStarted: (run: Run) => vo
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (sending || performance.now() < quietUntil.current) return;
+    // Asked of the store and not of what is drawn: a double click arrives before the page changes.
+    const now = useComposer.getState();
+    if (now.sending || performance.now() < now.quietUntil) return;
     const wrong = problem();
-    setError(wrong);
+    now.note({ error: wrong, unsure: false });
     if (wrong) {
       field.current?.focus();
       return;
     }
-    if (draft.images.length > 0 && notice.data && !notice.data.accepted) {
+    if (now.images.length > 0 && notice.data && !notice.data.accepted) {
       setAskConsent(true);
       return;
     }
-    quietUntil.current = Infinity;
-    let quiet = 0;
+    now.note({ sending: true });
+    const left = () => useComposer.getState().owner !== now.owner;
+    let starting = false;
     try {
-      const conversation =
-        draft.conversation === "new" ? (await api.newConversation()).id : draft.conversation;
-      if (conversation && draft.conversation === "new") {
-        draft.set({ conversation });
+      if (now.conversation === "new") {
+        now.set({ conversation: (await api.newConversation()).id });
         void client.invalidateQueries({ queryKey: keys.conversations });
       }
+      const taken = useComposer.getState();
+      starting = true;
       const run = await start.mutateAsync({
         body: {
-          objective: draft.objective.trim(),
-          ...(draft.agent ? { agent: draft.agent } : {}),
-          ...(conversation ? { conversation_id: conversation } : {}),
-          ...(draft.images.length ? { attachments: draft.images.map((image) => image.id) } : {}),
+          objective: taken.objective.trim(),
+          ...(taken.agent ? { agent: taken.agent } : {}),
+          ...(taken.conversation ? { conversation_id: taken.conversation } : {}),
+          ...(taken.images.length ? { attachments: taken.images.map((image) => image.id) } : {}),
         },
-        key: useComposer.getState().key,
+        key: taken.key,
       });
-      // A conversation goes on with the next objective; the rest starts clean.
-      draft.reset({ conversation });
-      quiet = 500;
+      if (left()) return;
+      now.sent(taken);
+      now.note({ quietUntil: performance.now() + 500 });
       onStarted(run);
     } catch (failure) {
+      if (left()) return;
       if (failure instanceof ApiError && failure.code === "consent_required") {
         void client.invalidateQueries({ queryKey: keys.vision });
         setAskConsent(true);
         return;
       }
-      setError(failure instanceof Error ? failure.message : "The objective could not be sent.");
+      now.note({
+        error: failure instanceof Error ? failure.message : "The objective could not be sent.",
+        unsure: starting && failure instanceof ApiError && failure.unanswered,
+      });
     } finally {
-      quietUntil.current = performance.now() + quiet;
+      if (!left()) now.note({ sending: false });
     }
   }
 
   async function addImages(files: File[]) {
     const images = files.filter((file) => file.type.startsWith("image/"));
     if (images.length === 0) return;
+    const { owner, note, images: added, uploading: coming } = useComposer.getState();
     if (!imagesOn) {
-      setError("Executions on this server do not take images.");
+      note({ error: "Executions on this server do not take images.", unsure: false });
       return;
     }
-    const room = imageLimit - draft.images.length - uploading;
+    const room = imageLimit - added.length - coming;
     if (images.length > room) {
-      setError(`An execution takes at most ${imageLimit} image${imageLimit === 1 ? "" : "s"}.`);
+      note({ error: `An execution takes at most ${imageLimit} image${imageLimit === 1 ? "" : "s"}.`, unsure: false });
       if (room <= 0) return;
-    } else setError(null);
+    } else note({ error: null, unsure: false });
+    const taken = images.slice(0, room);
+    note({ uploading: coming + taken.length });
     await Promise.all(
-      images.slice(0, room).map(async (file) => {
-        setUploading((n) => n + 1);
+      taken.map(async (file) => {
+        let image: Attachment | null = null;
         try {
-          const image = await api.uploadImage(file);
-          const { images: known, set } = useComposer.getState();
-          set({ images: [...known, image] });
+          image = await api.uploadImage(file);
           void client.invalidateQueries({ queryKey: keys.attachments });
         } catch (failure) {
           toast.bad(`${file.name} was not added`, failure);
-        } finally {
-          setUploading((n) => n - 1);
         }
+        const now = useComposer.getState();
+        if (now.owner !== owner) return;
+        if (image) now.set({ images: [...now.images, image] });
+        now.note({ uploading: now.uploading - 1 });
       }),
     );
   }
@@ -190,6 +197,16 @@ export function Composer({ onStarted, className }: { onStarted: (run: Run) => vo
           className="absolute inset-x-0 bottom-[calc(100%+0.6rem)] mx-auto w-fit max-w-full rounded-tile border border-danger/50 bg-ink-raised px-4 py-2.5 text-sm shadow-lift"
         >
           {error}
+          {unsure && (
+            <>
+              {" "}
+              The execution may have started anyway.{" "}
+              <Link href="/executions" className="text-lime underline underline-offset-2">
+                Look at the executions
+              </Link>{" "}
+              before you send it again.
+            </>
+          )}
         </p>
       )}
       <div
@@ -243,13 +260,14 @@ export function Composer({ onStarted, className }: { onStarted: (run: Run) => vo
             id={COMPOSER_ID}
             rows={1}
             disabled={!canRun}
+            readOnly={sending}
             placeholder="What would you like to accomplish?"
             aria-invalid={error !== null}
             aria-describedby={described}
             value={draft.objective}
             onChange={(event) => {
               draft.set({ objective: event.target.value });
-              if (error) setError(null);
+              if (error) draft.note({ error: null, unsure: false });
             }}
             onPaste={onPaste}
             onKeyDown={(event) => {

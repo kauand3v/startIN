@@ -211,6 +211,7 @@ export function useStartRun() {
   return useMutation({
     mutationFn: ({ body, key }: { body: NewRun; key: string }) => api.startRun(body, key),
     onSuccess: (run) => storeRun(client, run),
+    onError: () => client.invalidateQueries({ queryKey: keys.runs }),
   });
 }
 
@@ -228,6 +229,7 @@ export function useResumeRun() {
   return useMutation({
     mutationFn: (id: string) => api.resumeRun(id),
     onSuccess: (run) => storeRun(client, run),
+    onError: () => client.invalidateQueries({ queryKey: keys.runs }),
   });
 }
 

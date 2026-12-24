@@ -112,7 +112,30 @@ describe("resuming", () => {
   it("warns about calls that would be made again", () => {
     const calls = [{ tool: "crm.add_note", status: "executed" }, { tool: "crm.get", status: "denied" }];
     const stopped = run({ status: "failed", tasks: [task({ id: "a", status: "succeeded", tool_calls: calls }), task({ id: "b", status: "failed", tool_calls: calls })] });
-    expect(repeatableCalls(stopped).map(({ task: t, call }) => [t.id, call.tool])).toEqual([["b", "crm.add_note"]]);
+    expect(repeatableCalls(stopped, []).map(({ task: t, call }) => [t.id, call.tool])).toEqual([["b", "crm.add_note"]]);
+  });
+
+  it("warns about calls that a person approved since, or still can, and about those that may have arrived", () => {
+    const held = (id: string) => ({ tool: id, status: "pending_approval", approval_id: id });
+    const stopped = run({
+      status: "cancelled",
+      tasks: [task({ id: "a", status: "failed", tool_calls: [...["done", "broke", "no", "late", "open", "gone"].map(held), { tool: "timeout", status: "failed" }] })],
+    });
+    const known = [
+      approval({ id: "done", status: "executed" }),
+      approval({ id: "broke", status: "failed" }),
+      approval({ id: "no", status: "rejected" }),
+      approval({ id: "late", status: "pending", expires_at: at(-1) }),
+      approval({ id: "open", status: "pending", expires_at: at(9) }),
+    ];
+    expect(repeatableCalls(stopped, known, Date.parse(at(0))).map(({ call, why }) => [call.tool, why])).toEqual([
+      ["done", "it ran"],
+      ["broke", "it may have had an effect"],
+      ["open", "it waits for a decision, and can still be approved"],
+      ["gone", "it was held for a decision that cannot be read here"],
+      ["timeout", "it may have had an effect"],
+    ]);
+    expect(repeatableCalls(stopped, undefined)).toHaveLength(7);
   });
 });
 

@@ -66,7 +66,7 @@ sequenceDiagram
 
 - The browser never calls the backend. The Next.js server forwards a fixed list of routes and refuses the rest.
 - A change needs the same origin and a header that another site cannot send.
-- **Changes are never repeated automatically.** Sending an objective carries an [`Idempotency-Key`](api-reference.md#start-a-run), so pressing *Execute* again after a lost answer finds the same execution.
+- **Changes are never repeated automatically.** A double click sends one objective. When no answer comes back, nobody knows whether the execution started: the page says so and asks you to look before you send it again. The backend cannot recognise a repeated objective yet, so sending it again starts another execution.
 - **Nothing is made up.** What the backend cannot tell is shown as unavailable.
 
 Every route behind every screen is in [STARTIN_API_MAPPING.md](../STARTIN_API_MAPPING.md).
@@ -98,8 +98,8 @@ Set `API_URL` when the backend is not on `http://localhost:8000`. Node.js 20.19+
 
 | How | What |
 |---|---|
-| In CI | Lint, types, 315 unit and component tests, the production build and the image |
-| By hand, with a simulated model | 32 browser tests (`npm run e2e`) in Chromium with the real backend: the main flow from objective to result, approvals by two people at once, failures, roles, phone sizes, keyboard, and WCAG 2.2 A and AA with axe |
+| In CI | Lint, types, 323 unit and component tests, the production build and the image |
+| By hand, with a simulated model | 33 browser tests (`npm run e2e`) in Chromium with the real backend: the main flow from objective to result, approvals by two people at once, failures, a lost answer, roles, phone sizes, keyboard, and WCAG 2.2 A and AA with axe |
 | By hand, with a real model | The screens and recordings, with Qwen 2.5 in Ollama |
 | Not tested | Other browsers, screen readers, real phones, many people at once. Images in objectives have component tests only. So has the shared-key sign-in, which was also tried once by hand, with the real backend |
 

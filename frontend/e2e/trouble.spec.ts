@@ -49,6 +49,28 @@ test.describe("when something is wrong", () => {
     }
   });
 
+  test.describe("an answer that is lost on the way", () => {
+    test.use({ expected: [/ERR_FAILED.*\/api\/backend\/runs/] });
+
+    test("is said, with a way to see that the execution did start", async ({ page }) => {
+      await signIn(page, "member");
+      await page.goto("/");
+      // The backend gets the objective, and the browser never hears of it.
+      await page.route("**/api/backend/runs", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        await route.fetch();
+        await route.abort("failed");
+      });
+      await composer(page).fill("One step with a lost answer");
+      await page.getByRole("button", { name: "Execute" }).click();
+      const unsure = page.getByRole("alert").filter({ hasText: "The execution may have started anyway." });
+      await expect(unsure).toBeVisible();
+      await expect(composer(page)).toHaveValue("One step with a lost answer");
+      await unsure.getByRole("link", { name: "Look at the executions" }).click();
+      await expect(page.getByRole("link", { name: /One step with a lost answer/ })).toHaveCount(1);
+    });
+  });
+
   test.describe("the backend", () => {
     test.use({ expected: [/status of 50[234]/] });
 

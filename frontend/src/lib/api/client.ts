@@ -37,6 +37,11 @@ export class ApiError extends Error {
   get unavailable(): boolean {
     return this.status === 0 || [502, 503, 504].includes(this.status);
   }
+
+  /** No usable answer came back, so a change may have been made or not. */
+  get unanswered(): boolean {
+    return [0, 502, 504].includes(this.status) || this.code === "bad_answer";
+  }
 }
 
 const DEFAULT_MESSAGES: Record<number, string> = {

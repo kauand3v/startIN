@@ -2,8 +2,8 @@
 
 import { CircleStop, Download, RotateCw } from "lucide-react";
 import { useState } from "react";
-import { api } from "@/lib/api/client";
-import { useCan, useCancelRun, useResumeRun } from "@/lib/api/queries";
+import { api, ApiError } from "@/lib/api/client";
+import { useApprovals, useCan, useCancelRun, useResumeRun } from "@/lib/api/queries";
 import type { Run } from "@/lib/api/schemas";
 import { canResume, isTerminal, repeatableCalls } from "@/lib/execution";
 import { agentLabel, plural } from "@/lib/format";
@@ -26,7 +26,7 @@ export function RunActions({
   const resume = useResumeRun();
   const [asking, setAsking] = useState<"cancel" | "resume" | null>(null);
   const over = isTerminal(run.status);
-  const repeats = repeatableCalls(run);
+  const repeats = repeatableCalls(run, useApprovals().data);
 
   return (
     <div className="flex flex-wrap gap-2">
@@ -79,7 +79,14 @@ export function RunActions({
         confirm={repeats.length > 0 ? "Resume anyway" : "Resume"}
         variant={repeats.length > 0 ? "danger" : "ivory"}
         busy={resume.isPending}
-        error={resume.error?.message}
+        error={
+          resume.error &&
+          `${resume.error.message}${
+            resume.error instanceof ApiError && resume.error.unanswered
+              ? " The new execution may have started anyway. Look at the executions before you try again."
+              : ""
+          }`
+        }
         onConfirm={() =>
           resume.mutate(run.id, {
             onSuccess: (next) => {
@@ -92,11 +99,11 @@ export function RunActions({
         {repeats.length > 0 && (
           <div role="alert" className="mt-4 rounded-tile border border-amber/50 bg-amber/10 p-3.5 text-sm">
             <p className="font-medium">Some actions may happen twice</p>
-            <p className="mt-1 text-ivory-soft">These tools already ran in tasks that will start over:</p>
+            <p className="mt-1 text-ivory-soft">Tasks that will start over have used these tools:</p>
             <ul className="mt-2 list-disc space-y-1 pl-5">
-              {repeats.map(({ task, call }, i) => (
+              {repeats.map(({ task, call, why }, i) => (
                 <li key={call.id ?? i}>
-                  {call.tool}, by {agentLabel(task.agent)}
+                  {call.tool}, by {agentLabel(task.agent)}: {why}
                 </li>
               ))}
             </ul>

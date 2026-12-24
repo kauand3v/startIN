@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { run, workspace } from "@/test/fixtures";
 import { problem, server, show } from "@/test/render";
@@ -13,6 +14,16 @@ const ready = async () => {
   await waitFor(() => expect(field).toBeEnabled());
   return field;
 };
+/** Two views with a composer each, of which one is on the page, as in the Command Center. */
+function switchable() {
+  let view = (_: string) => {};
+  function Views() {
+    const [name, setName] = useState("one");
+    view = (next) => act(() => setName(next));
+    return <Composer key={name} onStarted={() => {}} />;
+  }
+  return { ...show(<Views />), view: (name: string) => view(name) };
+}
 const image = (changes = {}) => ({ id: "i1", filename: "a.png", mime_type: "image/png", size_bytes: 9, created_at: "2026-01-01T00:00:00Z", ...changes });
 
 describe("the composer", () => {
@@ -54,7 +65,7 @@ describe("the composer", () => {
     expect(backend.to(RUNS)).toEqual([]);
   });
 
-  it("keeps the text and the key after a failure, so that trying again cannot start a second execution", async () => {
+  it("keeps the text and the key after a failure, so that a backend that reads the key knows the second try", async () => {
     const backend = server({ routes: { [RUNS]: problem(503, "the backend is shutting down") } });
     const { user } = show(<Composer onStarted={() => {}} />);
     const field = await ready();
@@ -83,6 +94,62 @@ describe("the composer", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(backend.to(RUNS)).toHaveLength(1);
     expect(backend.to("POST /api/backend/conversations")).toHaveLength(1);
+  });
+
+  it("says that nobody knows whether it started when no answer came, and not after a refusal", async () => {
+    const backend = server({ routes: { [RUNS]: problem(504, "The startIN backend did not answer in time.", "backend_timeout") } });
+    const { user } = show(<Composer onStarted={() => {}} />);
+    await user.type(await ready(), "Prepare the launch{Enter}");
+    const unsure = await screen.findByRole("alert");
+    expect(unsure).toHaveTextContent("did not answer in time. The execution may have started anyway. Look at the executions before you send it again.");
+    expect(screen.getByRole("link", { name: "Look at the executions" })).toHaveAttribute("href", "/executions");
+    backend.set(RUNS, problem(429, "too many executions are in progress"));
+    await user.click(screen.getByRole("button", { name: "Execute" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Too many executions are in progress\.$/));
+  });
+
+  it("is still sending after a change of view, and then says what became of it", async () => {
+    let finish = (_: unknown) => {};
+    const backend = server({ routes: { [RUNS]: () => new Promise((resolve) => (finish = resolve)) } });
+    const { user, view } = switchable();
+    await user.type(await ready(), "Go{Enter}");
+    await waitFor(() => expect(backend.to(RUNS)).toHaveLength(1));
+    view("other");
+    expect(screen.getByRole("button", { name: "Sending" })).toBeDisabled();
+    await user.type(await ready(), "{Enter}");
+    expect(backend.to(RUNS)).toHaveLength(1);
+    finish(problem(429, "too many executions are in progress"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too many executions");
+    expect(await ready()).toHaveValue("Go");
+  });
+
+  it("keeps what was added while it was sending", async () => {
+    let finish = (_: unknown) => {};
+    server({ routes: { [RUNS]: () => new Promise((resolve) => (finish = resolve)) } });
+    const { user } = show(<Composer onStarted={() => {}} />);
+    const field = await ready();
+    await user.type(field, "Go{Enter}");
+    await screen.findByRole("button", { name: "Sending" });
+    await user.type(field, " and more");
+    expect(field).toHaveValue("Go");
+    act(() => useComposer.getState().set({ agent: "analyst" }));
+    finish(started);
+    await waitFor(() => expect(field).toHaveValue(""));
+    expect(useComposer.getState().agent).toBe("analyst");
+  });
+
+  it("does not touch the draft of the next person after a sign-out", async () => {
+    let finish = (_: unknown) => {};
+    server({ routes: { [RUNS]: () => new Promise((resolve) => (finish = resolve)) } });
+    const onStarted = vi.fn();
+    const { user } = show(<Composer onStarted={onStarted} />);
+    await user.type(await ready(), "Go{Enter}");
+    await screen.findByRole("button", { name: "Sending" });
+    act(() => useComposer.getState().reset({ objective: "Go" }));
+    finish(started);
+    await act(() => new Promise((done) => setTimeout(done, 30)));
+    expect(useComposer.getState().objective).toBe("Go");
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   it("uses a new key for a new objective", () => {
@@ -146,6 +213,40 @@ describe("images", () => {
     await waitFor(() => expect(backend.to("GET /api/backend/vision/notice")).toHaveLength(1));
     await user.type(field, "Describe it{Enter}");
     await waitFor(() => expect(backend.to(RUNS)[0]?.body).toEqual({ objective: "Describe it", attachments: ["i1"] }));
+  });
+
+  it("are waited for after a change of view, and join the draft they were chosen for", async () => {
+    let finish = (_: unknown) => {};
+    const backend = server({
+      routes: { [RUNS]: started, "POST /api/backend/attachments": () => new Promise((resolve) => (finish = resolve)), "GET /api/backend/vision/notice": notice(true) },
+    });
+    const { user, view } = switchable();
+    await ready();
+    await user.upload(screen.getByLabelText("Images"), png());
+    await screen.findByText("Uploading");
+    view("other");
+    expect(screen.getByText("Uploading")).toBeInTheDocument();
+    await user.type(await ready(), "Describe it{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wait for the images to finish uploading.");
+    expect(backend.to(RUNS)).toEqual([]);
+    finish(image());
+    await screen.findByText("a.png");
+    await waitFor(() => expect(screen.queryByText("Uploading")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Execute" }));
+    await waitFor(() => expect(backend.to(RUNS)[0]?.body).toEqual({ objective: "Describe it", attachments: ["i1"] }));
+  });
+
+  it("that arrive after a sign-out do not join the draft of the next person", async () => {
+    let finish = (_: unknown) => {};
+    server({ routes: { "POST /api/backend/attachments": () => new Promise((resolve) => (finish = resolve)) } });
+    const { user } = show(<Composer onStarted={() => {}} />);
+    await ready();
+    await user.upload(screen.getByLabelText("Images"), png());
+    await screen.findByText("Uploading");
+    act(() => useComposer.getState().reset());
+    finish(image());
+    await act(() => new Promise((done) => setTimeout(done, 30)));
+    expect(useComposer.getState()).toMatchObject({ images: [], uploading: 0 });
   });
 
   it("wait for the notice to be accepted, when the server asks for it", async () => {
