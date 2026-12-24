@@ -1124,6 +1124,7 @@ class Orchestrator:
                 self._go_on(run)
             elif (waits := self._waits(run)) != run.waiting_for:
                 run.waiting_for = waits
+                self._refresh_calls(run)
                 self._persist(run)
         elif run.finished and self._refresh_calls(run):
             self._persist(run)
@@ -1165,12 +1166,11 @@ class Orchestrator:
         return self.store.get(approval.run_id) if approval.run_id is not None else None
 
     def continue_ready(self) -> None:
-        """Go on with every waiting run that can. Called at startup and
-        periodically, for what was settled while nobody was listening (another
-        process, a restart)."""
+        """Go on with every waiting run that can, and bring what the others
+        wait for up to date. Called at startup and periodically, for what
+        changed while nobody was listening (another process, a restart)."""
         for run in self.store.waiting():
-            if self._anything_ready(run):
-                self._go_on(run)
+            self._look_again(run.id)
 
     async def drain(self, grace_seconds: float) -> int:
         """Stop accepting runs and wait up to ``grace_seconds`` for the
@@ -1687,7 +1687,8 @@ class Orchestrator:
         (calls refused before running do not count), only if it saved its
         progress: then it goes on from there instead of starting over.
         """
-        if state.attempts > self.settings.task_retries or not is_transient(error):
+        # Not `attempts`: that also counts going on after a person decided.
+        if len(state.retry_errors) >= self.settings.task_retries or not is_transient(error):
             return False
         if (progress is None or progress.checkpoint is None) and any(
             call.status is not ToolCallStatus.DENIED for call in state.tool_calls
@@ -1698,7 +1699,7 @@ class Orchestrator:
 
     async def _before_retry(self, run: Run, state: TaskState, error: AgentError) -> None:
         state.retry_errors.append(str(error))
-        delay = self.settings.task_retry_backoff_seconds * 2 ** (state.attempts - 1)
+        delay = self.settings.task_retry_backoff_seconds * 2 ** (len(state.retry_errors) - 1)
         logger.warning(
             "task retried run_id=%s task=%s attempt=%d delay_s=%g error=%s",
             run.id,

@@ -404,6 +404,32 @@ def test_a_task_retried_after_an_outage_does_not_repeat_what_it_did(path):
     assert p.send.calls == [{"text": "hi"}]
 
 
+def test_waiting_for_a_person_does_not_use_up_the_retries(path):
+    down = ProviderUnavailableError("mock", "HTTP 503")
+    p = Process(path, analyst=[send(), down, "Sent."])
+
+    async def go():
+        return await p.approve(await p.start())
+
+    run = asyncio.run(go())
+    (task,) = run.tasks
+    assert run.status is RunStatus.COMPLETED and run.output == "Sent."
+    assert len(task.retry_errors) == 1 and "HTTP 503" in task.retry_errors[0]
+    assert p.send.calls == [{"text": "hi"}]
+
+
+def test_going_on_after_a_wait_gives_no_retries_back(path):
+    down = ProviderUnavailableError("mock", "HTTP 503")
+    p = Process(path, analyst=[down, send(), down, "never asked for"])
+
+    async def go():
+        return await p.approve(await p.start())
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.FAILED and len(run.tasks[0].retry_errors) == 1
+    assert p.send.calls == [{"text": "hi"}] and p.operations() == [DONE]
+
+
 def test_an_action_that_certainly_did_nothing_is_told_not_repeated(path):
     async def refused(arguments):
         raise ToolError("HTTP 422 from crm", effect=Effect.NONE)
@@ -444,6 +470,60 @@ def test_an_unknown_outcome_stops_the_run_until_a_person_says(path, found):
     assert statuses(run) == ["executed" if done else "failed"]
     told = json.loads(p.asked()[-1][-1].content)
     assert "A person checked" in (told["result"] if done else told["error"])
+
+
+def test_an_approved_action_in_doubt_is_shown_as_such(path):
+    """The run says that it waits for a review, not for the approval it got."""
+
+    async def lost(arguments):
+        raise ToolError("connection lost")
+
+    tools = (EchoTool("crm.send", ToolAccess.WRITE, lost), EchoTool("crm.find"))
+    p = Process(path, tools=tools, analyst=[send(), "Understood."])
+
+    async def go():
+        return await p.approve(await p.start())
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.WAITING and p.operations() == [DOUBT]
+    assert [w.reason for w in run.waiting_for] == ["review"]
+    assert statuses(run) == ["unknown"] and run.approval_requests == []
+
+
+def test_after_a_restart_during_an_approved_action_the_run_asks_for_a_review(path):
+    sending = asyncio.Event()
+
+    async def never(arguments):
+        sending.set()
+        await asyncio.sleep(3600)
+
+    tools = (EchoTool("crm.send", ToolAccess.WRITE, never), EchoTool("crm.find"))
+    before = Process(path, tools=tools, analyst=[send()])
+    after = Process(path, analyst=["It was sent."])
+
+    async def go():
+        run = await before.start()
+        approval = before.the_approval(run)
+        approving = asyncio.ensure_future(
+            before.approvals.approve(approval.id, decided_by=BOB, tenant_id="acme")
+        )
+        await sending.wait()
+        # The first process is gone. The server recovers before its loop runs, so
+        # nothing listens to the journal yet.
+        await asyncio.to_thread(after.recover)
+        await after.housekeeping()
+        approving.cancel()
+        waiting = after.store.get(run.id)
+        assert waiting.status is RunStatus.WAITING and after.operations() == [DOUBT]
+        assert [w.reason for w in waiting.waiting_for] == ["review"]
+        assert statuses(waiting) == ["unknown"] and waiting.approval_requests == []
+        after.executor.resolve(waiting.waiting_for[0].operation_id, Outcome.DONE, actor=BOB)
+        await after.settle()
+        return after.store.get(run.id)
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.COMPLETED and run.output == "It was sent."
+    assert after.send.calls == [] and statuses(run) == ["executed"]
 
 
 def test_a_run_is_resumed_once(path):

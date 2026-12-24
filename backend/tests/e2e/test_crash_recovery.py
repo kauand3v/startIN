@@ -251,6 +251,8 @@ def test_killed_during_the_action_nothing_is_sent_until_a_person_checks(make):
     approval = server.stack.call("GET", path, "viewer").json()
     assert (approval["status"], approval["outcome_unknown"]) == ("failed", True)
     waiting = server.waiting(run["id"])
+    assert [wait["reason"] for wait in waiting["waiting_for"]] == ["review"]
+    assert waiting["tasks"][0]["tool_calls"][0]["status"] == "unknown"
     operation_id = waiting["waiting_for"][0]["operation_id"]
     operation = server.stack.call("GET", f"/api/v1/operations/{operation_id}", "viewer").json()
     assert operation["status"] == "needs_review" and operation["attempts"] == 1

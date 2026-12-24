@@ -125,7 +125,8 @@ class TaskState(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
     #: Tool calls the agent made, in order, whatever their outcome.
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
-    #: Times the agent was run for this task (more than 1 after retries).
+    #: Times the agent was run for this task: more than 1 after retries, and
+    #: after it waited for a person.
     attempts: int = 0
     #: Errors of the attempts that failed and were retried (AGENT_TASK_RETRIES).
     retry_errors: list[str] = Field(default_factory=list)
