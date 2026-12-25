@@ -140,7 +140,7 @@ Each Slack route answers `404` until its feature is configured.
   "limits": {"max_active_runs": 10, "max_plan_tasks": 8, "max_parallel_agents": 5, "run_timeout_seconds": 600.0, "…": "…"},
   "default_models": ["ollama/llama3.1"],
   "agents": [
-    {"name": "analyst", "description": "Analyses data and information, identifies patterns, risks and conclusions.", "system": false, "models": ["ollama/llama3.1"], "sees_images": false}
+    {"name": "analyst", "description": "Analyses data and information, identifies patterns, risks and conclusions.", "system": false, "models": ["ollama/llama3.1"], "sees_images": false, "available": true}
   ],
   "providers": [
     {"name": "openai", "configured": false, "models": []},
@@ -149,7 +149,7 @@ Each Slack route answers `404` until its feature is configured.
 }
 ```
 
-The lists are shortened here. `last_call` is the outcome of the last real call to a model, and `null` when the backend has made none. The Planner, the Reviewer and the Guardian have `system: true`.
+The lists are shortened here. `last_call` is the outcome of the last real call to a model, and `null` when the backend has made none. The Planner, the Reviewer and the Guardian have `system: true`. An agent with `available: false` gets no work now, for example because it is [suspended](agent-governance.md#suspending-an-agent). `GET /api/v1/agents` says why.
 
 ## Runs
 

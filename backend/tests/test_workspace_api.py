@@ -11,6 +11,7 @@ from app.core.llm import LLMSettings, ModelRef, build_router
 from app.main import Services, create_app
 from app.orchestration import OrchestrationSettings, Orchestrator, Planner
 from app.security.tenants import TenantPermissions
+from tests.governance.conftest import governance
 from tests.runtime.conftest import FakeAgent, ScriptedClient
 from tests.test_auth_api import World, bearer, settings
 
@@ -141,6 +142,20 @@ def test_a_tenant_sees_only_its_agents(world):
     assert names == ["planner", "creative", "reviewer", "guardian"]
     # The other agent's model chain is not shown either.
     assert "claude" not in json.dumps(body["providers"]) and "analyst" not in json.dumps(body)
+
+
+def test_a_suspended_agent_stays_in_the_list_and_says_it_gets_no_work(world):
+    # Left out, nobody could open it in the Control Center to reinstate it.
+    policy = governance(None, db=world.db, audit=world.audit)
+    world.orchestrator.governance = policy
+    policy.suspend("analyst", scope="acme", reason="odd notes", actor="key:a")
+
+    def available(key):
+        return {a["name"]: a["available"] for a in get(world, key)["agents"]}
+
+    everyone = ["planner", "analyst", "creative", "reviewer", "guardian"]
+    assert available(world.viewer) == {name: name != "analyst" for name in everyone}
+    assert all(available(world.bob).values())  # another tenant
 
 
 def test_providers_say_what_is_configured_and_how_the_last_call_went(world):

@@ -15,9 +15,9 @@ import { Facts, Section } from "@/components/ui/surface";
 import { RISK_SHORT } from "@/features/approvals/approval-row";
 import { HISTORY, recordOf, useAgentWork, type AgentRecord } from "@/hooks/use-agent-work";
 import { useNow } from "@/hooks/use-now";
-import { useAgentSuspension, useCan, useRegistry, useTools, useWorkspace } from "@/lib/api/queries";
+import { useAgentSuspension, useCan, useRegistry, useSelf, useTools, useWorkspace } from "@/lib/api/queries";
 import type { RegistryAgent, WorkspaceAgent } from "@/lib/api/schemas";
-import { agentLabel, formatAgo, formatDateTime, formatDuration, formatNumber, humanize, modelName, plural } from "@/lib/format";
+import { actorLabel, agentLabel, formatAgo, formatDateTime, formatDuration, formatNumber, humanize, modelName, plural } from "@/lib/format";
 import { toast } from "@/stores/toasts";
 
 export function Agent({ name }: { name: string }) {
@@ -72,7 +72,9 @@ function Profile({ agent, back }: { agent: WorkspaceAgent; back: React.ReactNode
                   </Link>
                 </>
               ) : (
-                <span className="text-ivory-soft">No execution in progress needs it.</span>
+                <span className="text-ivory-soft">
+                  {agent.available ? "No execution in progress needs it." : "It gets no work now."}
+                </span>
               )}
             </div>
           </Section>
@@ -238,10 +240,11 @@ function SystemHistory({ agent, work }: { agent: string; work: ReturnType<typeof
   );
 }
 
-/** Shown only when the backend has an agent registry. It decides who may suspend. */
+/** Its registration, where the operator registered it, and what stops it. The backend decides who may suspend. */
 function Registry({ entry }: { entry: RegistryAgent }) {
   const canChange = useCan("agents:manage");
   const change = useAgentSuspension();
+  const self = useSelf();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   // One by the operator covers every workspace, and is only lifted on the server.
@@ -264,7 +267,7 @@ function Registry({ entry }: { entry: RegistryAgent }) {
       />
       {entry.suspensions.map((s, i) => (
         <p key={i} className="mt-3 text-sm text-ivory-soft">
-          {s.by_operator ? "Suspended by the operator" : `Suspended${s.suspended_by ? ` by ${s.suspended_by}` : ""}`}
+          {s.by_operator ? "Suspended by the operator" : `Suspended${s.suspended_by ? ` by ${actorLabel(s.suspended_by, self)}` : ""}`}
           {s.reason && `: ${s.reason}`}
         </p>
       ))}

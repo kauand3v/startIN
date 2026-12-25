@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { approval, heldTask, run, summary, workspace } from "@/test/fixtures";
-import { goTo } from "@/test/navigation";
+import { approval, doubt, run, summary, waitingRun, workspace } from "@/test/fixtures";
+import { goTo, router } from "@/test/navigation";
 import { problem, server, show } from "@/test/render";
 import { useUi } from "@/stores/ui";
 import { CommandCenter } from "./command-center";
@@ -80,7 +80,7 @@ describe("the Command Center", () => {
   it("shows a held agent, and the request that holds it, up to the decision", async () => {
     server({
       runs: [summary({ id: "run-1", status: "waiting", finished_at: null })],
-      details: [run({ status: "waiting", finished_at: null, output: null, review: null, tasks: [heldTask()] })],
+      details: [waitingRun()],
       approvals: [approval()],
     });
     const { user } = show(<CommandCenter />);
@@ -88,6 +88,20 @@ describe("the Command Center", () => {
     const panel = screen.getByRole("region", { name: "Pending approvals (1)" });
     await user.click(within(panel).getByRole("button", { name: /Review and decide/ }));
     expect(await screen.findByRole("dialog", { name: "Analyst asks to use crm.add_note" })).toBeVisible();
+  });
+
+  it("counts an action in doubt with what needs a person, in every mode", async () => {
+    server({
+      runs: [summary({ id: "run-1", status: "waiting", finished_at: null })], details: [waitingRun("review")],
+      routes: { "GET /api/backend/operations": [doubt()] },
+    });
+    const { user } = show(<CommandCenter />);
+    expect(within(await screen.findByRole("region", { name: "Pending approvals (1)" })).getByRole("article")).toHaveTextContent("Nobody knows whether it happened.");
+    await user.click(screen.getByRole("radio", { name: "Focus" }));
+    expect(screen.getByRole("article", { name: "crm.add_note, needs checking" })).toBeVisible();
+    await user.click(screen.getByRole("radio", { name: "Immersive" }));
+    await user.click(screen.getByRole("button", { name: "1 action to check" }));
+    expect(router.push).toHaveBeenCalledWith("/governance");
   });
 
   it("offers the result, and says which execution it is of", async () => {

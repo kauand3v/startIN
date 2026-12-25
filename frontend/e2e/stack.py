@@ -11,7 +11,10 @@ It writes the address, the keys and a control address to the state file. The
 control address lets a test break things on purpose:
 
     POST /model/down   the model answers 503        POST /model/up
+    POST /outage/over  the outage of the developer's model ends    POST /outage/on
+    POST /crm/lost     the CRM acts, and its answer never arrives   POST /crm/ok
     POST /backend/stop the backend process ends     POST /backend/start
+    POST /backend/kill the backend process ends at once, as in a crash
     POST /approvals/expire   every open request is past its time
     GET  /crm          the notes the CRM received
 
@@ -40,6 +43,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CRM_TOKEN = "crm-e2e-token-0123456789"
+#: Shaped like a credential, and made up here. The Guardian must not let it be kept.
+LEAKED = "AKIA" + "E2E0MADEUP0KEY00"
 PASSAGE = re.compile(r"\[(S\d+)\]")
 
 
@@ -79,12 +84,14 @@ class Model:
     ``slow``: the last task takes 30 seconds. ``follow-up``: a researcher who
     takes two seconds, then a tool that needs approval. ``outage``: the
     developer's model fails. ``unplannable``: no plan. ``weak``: the Reviewer
-    raises issues. ``documents``: cites a passage.
+    raises issues. ``documents``: cites a passage. ``leaked``: the agent puts a
+    credential in a tool call, next to a call without one.
     """
 
     def __init__(self, delay: float):
         self.delay = delay
         self.down = False
+        self.outage = True
         model = self
 
         class Ollama(Handler):
@@ -122,7 +129,7 @@ class Model:
                     "issues": ["The growth rate has no source.", "The second option is not compared."] if weak else [],
                 }
             )
-        elif "simulate the outage" in lower:
+        elif "simulate the outage" in lower and self.outage:
             return 500, {"error": "the model crashed"}
         else:
             time.sleep(self.delay * 1.5)
@@ -131,17 +138,15 @@ class Model:
             if "Your role: researcher" in system and "follow-up" in lower:
                 time.sleep(2)  # Longer than the interface waits between two looks, so it has to be seen working.
             if body.get("tools") and last["role"] != "tool" and "crm" in lower:
-                content = ""
+                content = f"I will use {LEAKED}." if "leaked" in lower else ""
+                texts = ["Call back on Monday about the renewal", *([f"The key is {LEAKED}"] if "leaked" in lower else [])]
                 calls = [
-                    {
-                        "function": {
-                            "name": "crm__add_note",
-                            "arguments": {"contact_id": "c42", "text": "Call back on Monday about the renewal"},
-                        }
-                    }
+                    {"function": {"name": "crm__add_note", "arguments": {"contact_id": "c42", "text": text}}}
+                    for text in texts
                 ]
             elif last["role"] == "tool":
-                content = "The note for contact c42 was prepared. It is added when somebody approves it."
+                done = any(json.loads(m["content"]).get("status") == "executed" for m in messages if m["role"] == "tool")
+                content = "The note for contact c42 " + ("was added." if done else "was not added.")
             else:
                 content = answer(system, text)
         return 200, {
@@ -156,6 +161,11 @@ class Model:
 
 def plan(objective: str) -> list[dict]:
     lower = objective.lower()
+    if "follow-up" in lower and "outage" in lower:
+        return [
+            task("note", "analyst", "Record the follow-up for contact c42 in the CRM"),
+            task("fix", "developer", "Simulate the outage and write a fix", "note"),
+        ]
     if "follow-up" in lower:
         return [
             task("history", "researcher", "Summarise what was agreed with contact c42"),
@@ -273,12 +283,16 @@ class Qdrant:
 class Crm:
     def __init__(self) -> None:
         self.notes: list[dict] = []
+        self.lost = False
         crm = self
 
         class Api(Handler):
             def do_POST(self) -> None:
                 crm.notes.append({"path": self.path, "body": self.body()})
-                self.reply(201, {"id": f"note-{len(crm.notes)}"})
+                if crm.lost:
+                    self.close_connection = True
+                else:
+                    self.reply(201, {"id": f"note-{len(crm.notes)}"})
 
             def do_GET(self) -> None:
                 self.reply(200, {"contact": self.path.rsplit("/", 1)[-1], "name": "Clínica Horizonte", "plan": "Annual"})
@@ -329,6 +343,31 @@ def tools(crm: str) -> dict:
     }
 
 
+def registry() -> dict:
+    """Who the agents are (see backend/agents.example.json). The browser agent is off."""
+
+    def agent(owner: str, purpose: str, risk: str = "low_risk_read", tools: tuple[str, ...] = ()) -> dict:
+        return {
+            "version": "1.0.0",
+            "owner": owner,
+            "organization": "Acme",
+            "purpose": purpose,
+            "environments": ["test"],
+            "data_scope": ["documents", "conversation", "images"],
+            "max_risk": risk,
+            "grants": [{"tools": list(tools)}] if tools else [],
+        }
+
+    return {
+        "agents": {
+            "researcher": agent("Knowledge team", "Finds facts, in the documents of the company first."),
+            "analyst": agent("Sales operations", "Compares options and keeps notes on contacts.", "write", ("crm.*",)),
+            "developer": agent("Platform team", "Outlines and corrects software."),
+            "creative": agent("Marketing", "Drafts texts from the results of other agents."),
+        }
+    }
+
+
 class Backend:
     def __init__(self, root: Path, port: int, env: dict[str, str], log: Path):
         self.root, self.port, self.env, self.log = root, port, env, log
@@ -355,6 +394,11 @@ class Backend:
                 return
             time.sleep(0.1)
         raise SystemExit(f"the backend did not start:\n{self.log.read_text()[-3000:]}")
+
+    def kill(self) -> None:
+        if self.process:
+            self.process.kill()
+            self.process.wait()
 
     def stop(self) -> None:
         if self.process and self.process.poll() is None:
@@ -395,6 +439,7 @@ def main() -> None:
     db = data / "startin.db"
     model, qdrant, crm = Model(args.delay), Qdrant(), Crm()
     (data / "tools.json").write_text(json.dumps(tools(crm.url)))
+    (data / "agents.json").write_text(json.dumps(registry()))
 
     keep = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "LANG", "VIRTUAL_ENV", "PYTHONPATH"}}
     env = {
@@ -407,6 +452,7 @@ def main() -> None:
         "TOOLS_ENABLED": "true",
         "TOOLS_CONFIG_PATH": str(data / "tools.json"),
         "CRM_API_TOKEN": CRM_TOKEN,
+        "AGENT_REGISTRY_PATH": str(data / "agents.json"),
         "KNOWLEDGE_ENABLED": "true",
         "QDRANT_URL": qdrant.url,
         "EMBEDDING_MODEL": "ollama/scripted-embed",
@@ -440,6 +486,12 @@ def main() -> None:
                 model.down = True
             elif self.path == "/model/up":
                 model.down = False
+            elif self.path in ("/outage/over", "/outage/on"):
+                model.outage = self.path == "/outage/on"
+            elif self.path in ("/crm/lost", "/crm/ok"):
+                crm.lost = self.path == "/crm/lost"
+            elif self.path == "/backend/kill":
+                backend.kill()
             elif self.path == "/backend/stop":
                 backend.stop()
             elif self.path == "/backend/start":
@@ -457,7 +509,7 @@ def main() -> None:
             self.reply(200, {"ok": True})
 
     _, control = serve(Control, args.control_port)
-    state = {"backend": backend.url, "control": control, "keys": keys, "data": str(data)}
+    state = {"backend": backend.url, "control": control, "keys": keys, "data": str(data), "leaked": LEAKED}
     args.state.write_text(json.dumps(state, indent=2))
     print(f"ready: {backend.url} (state in {args.state})", flush=True)
 

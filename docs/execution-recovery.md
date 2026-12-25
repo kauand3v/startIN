@@ -207,7 +207,8 @@ sequenceDiagram
 
 Approving, rejecting or revoking a request that is no longer pending answers
 `409`. With `TOOL_APPROVAL_SECOND_PERSON=true`, whoever started or resumed the
-run cannot approve what it asks for (`403`). They can still reject or revoke it.
+run cannot approve what it asks for (`403`). They can still reject or revoke it. The
+same goes for a request made before an upgrade that does not say who asked.
 
 **An approval is not a permission.** It says that a person agrees with this one
 call. It never lets the agent do what it may not do at that moment.
@@ -265,6 +266,9 @@ decided and goes on with runs whose calls are settled.
 
 ## Settling an action in doubt
 
+In the [Control Center](frontend.md#executions-that-wait), choose *Say what
+happened* on the action. With the API:
+
 1. `GET /api/v1/operations?status=needs_review` lists them, with the tool, the
    arguments, the run and the time.
 2. Look in the external system.
@@ -318,15 +322,57 @@ runs already do. Audit events, logs, traces and metrics hold neither.
 
 ## Upgrading and going back
 
-The database is updated when the server starts. Tables and columns are only
-added. An approval that was pending before the upgrade can still be decided, and
-runs once. A run that failed before the upgrade can be resumed only when no task
-of it may have changed anything.
+For a server that ran `main` from before runs could wait
+([#30](https://github.com/kauand3v/startIN/pull/30), December 2026). The
+database is updated when the server starts. Tables and columns are only added.
+Every statement here was checked on 25 December 2026 by hand, with the real
+server of both versions on one database, and a simulated model and application.
 
-**Before going back to an earlier version, end the waiting runs** (decide or
-cancel them). Earlier code does not know the status `waiting` and answers `500`
-when it reads such a run, also in the list of runs. The same holds for approvals
-that ended `revoked`. Take a backup first (`python -m app.core.backup <path>`).
+### What changes for a client of the API
+
+| Before | Now | What to do |
+|---|---|---|
+| A run ended while its approval was still open | It is `waiting` until somebody decides, or until the request expires (`TOOL_APPROVAL_TTL_SECONDS`, 24 hours) | A run is over when it is `completed`, `failed` or `cancelled`. Do not take `waiting` for an error, and do not start the run again because it takes long |
+| Approving sent the action, and the run had ended without it | The same run goes on with the outcome | Do not start a second run for the next step: it would happen twice |
+| An action without an answer was `failed` | The tool call is `unknown`, and the run waits with the reason `review` | Do not repeat it yourself. [Settle it](#settling-an-action-in-doubt) |
+| A run could be resumed several times | Once. After that, `409` and `resumed_by` | Resume the newest run of the chain |
+| `approval_requests` still named a request after it was decided | It names only those still open | Read the outcome from `tasks[].tool_calls` |
+
+New values, for a client that checks them against a list: `waiting` for runs and
+tasks, `unknown` for tool calls, `revoked` for approvals.
+
+### Before you upgrade
+
+1. Let the runs in progress finish. One that the upgrade interrupts, or that
+   failed or was cancelled before it, can be resumed afterwards only if none of
+   its tasks may have changed something. Otherwise the answer is `409`, because
+   the earlier version left no progress to go on from.
+2. Make a [backup](deployment.md#backups).
+
+Approvals that were open before the upgrade can still be decided, and send their
+action once. Their run had already ended and stays as it was: the outcome is on
+the approval, not in the run's output.
+
+### Going back to an earlier version
+
+**Restore the backup you made before the upgrade.** That is the only way back
+without side effects. What happened since is not in it, also not the record of
+actions that were sent.
+
+Going back on the same database works only in part, because the earlier code
+does not know the new values:
+
+| In the database | The earlier version |
+|---|---|
+| A `waiting` run, or an ended run with an `unknown` tool call | Answers `500` for that run **and for the list of runs** of its tenant |
+| A `revoked` approval | Answers `500` for that approval **and for the list of approvals** of its tenant |
+| A suspended agent, or an agent registry | Ignores both. **The agent works again** |
+
+So if you have to: settle what is in doubt and **approve or reject** what is
+open, and wait until the runs have ended. Do not cancel the waiting runs.
+Cancelling revokes their approvals, and a run that failed with an open request
+has revoked it too. If it does not work, start the newer version again: as long as
+nobody decided anything in the earlier one, the waiting runs still wait.
 
 ## Known limitations
 
@@ -345,4 +391,5 @@ that ended `revoked`. Take a backup first (`python -m app.core.backup <path>`).
 - **Nothing is deleted automatically**: operations stay, and so does the progress
   of runs that failed. Deleting a conversation deletes the progress of its runs.
 - **Runs that a shutdown stopped do not tell their Slack thread.**
-- **No Control Center screen** lists operations yet. Use the API.
+- **The Control Center lists only the actions in doubt.** For every operation, with
+  each change of its state, use the API.

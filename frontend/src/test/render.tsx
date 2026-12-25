@@ -33,6 +33,8 @@ export function server(
     "GET /api/backend/runs": runs,
     "GET /api/backend/approvals": approvals,
     "GET /api/backend/tools": [fixtures.tool()],
+    "GET /api/backend/operations": [],
+    "GET /api/backend/agents": [],
     "GET /api/backend/conversations": [],
     "GET /api/backend/knowledge/documents": [],
     "GET /api/backend/attachments": [],

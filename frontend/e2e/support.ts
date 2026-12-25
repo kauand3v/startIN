@@ -1,10 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Role = "admin" | "approver" | "member" | "viewer" | "empty";
-type Stack = { backend: string; control: string; keys: Record<Role, string> };
+type Stack = { backend: string; control: string; keys: Record<Role, string>; data: string; leaked: string };
 
 export const ORIGIN = "http://127.0.0.1:3100";
 export const stack = (): Stack => JSON.parse(readFileSync(join(__dirname, ".stack.json"), "utf8"));
@@ -20,6 +20,15 @@ export async function crmNotes(): Promise<{ path: string; body: { text: string }
   return (await (await fetch(`${stack().control}/crm`)).json()).crm;
 }
 
+/** Every byte the backend has on its disk: the database with what is not merged into it yet, and the log. */
+export function stored(): string {
+  const { data } = stack();
+  return readdirSync(data)
+    .filter((name) => name.startsWith("startin.db") || name.endsWith(".log"))
+    .map((name) => readFileSync(join(data, name), "latin1"))
+    .join("\n");
+}
+
 /** Straight to the backend, as another client would. */
 export async function backend(role: Role, path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> {
   const answer = await fetch(`${stack().backend}/api/v1${path}`, {
@@ -29,15 +38,20 @@ export async function backend(role: Role, path: string, init: RequestInit = {}):
   return { status: answer.status, body: await answer.json().catch(() => null) };
 }
 
+/** Waits until an execution is in one of these states, and gives its record. */
+export async function reaches(id: string, ...until: string[]): Promise<any> {
+  let run: any;
+  await expect
+    .poll(async () => (run = (await backend("admin", `/runs/${id}`)).body).status, { timeout: 40_000 })
+    .toMatch(new RegExp(`^(${(until.length ? until : ["completed", "failed", "cancelled"]).join("|")})$`));
+  return run;
+}
+
 /** Starts an execution without the interface, and waits until it is in one of these states. */
 export async function execution(role: Role, objective: string, ...until: string[]): Promise<any> {
   const started = await backend(role, "/runs", { method: "POST", body: JSON.stringify({ objective }) });
   expect(started.status).toBe(202);
-  let run = started.body;
-  await expect
-    .poll(async () => (run = (await backend(role, `/runs/${run.id}`)).body).status, { timeout: 40_000 })
-    .toMatch(new RegExp(`^(${(until.length ? until : ["completed", "failed", "cancelled"]).join("|")})$`));
-  return run;
+  return reaches(started.body.id, ...until);
 }
 
 /** Signs in through the interface's own route, as the form does. */

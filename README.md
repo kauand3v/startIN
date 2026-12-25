@@ -195,8 +195,8 @@ The web interface does what the examples below do with `curl`. It calls a run an
 | | |
 |---|---|
 | **Command Center** | Write an objective, watch the agents work on it, decide what waits. Three views: Command, Immersive and Focus |
-| **Executions, Orchestration, Agents** | The history, the plan as a graph or a timeline, and what each agent does and did |
-| **Governance** | Approvals with the exact arguments, what each role may do, and the audit log |
+| **Executions, Orchestration, Agents** | The history, the plan as a graph or a timeline, and what each agent does and did. An admin can suspend an agent |
+| **Governance** | Approvals with the exact arguments, actions nobody knows the outcome of, what each role may do, and the audit log |
 | **Knowledge, Workspace** | Documents, search, conversations and stored images |
 | **Integrations, System** | Providers, tools, services, limits, use and cost |
 

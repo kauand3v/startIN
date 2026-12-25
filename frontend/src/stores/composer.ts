@@ -25,10 +25,7 @@ type Progress = {
 
 type ComposerState = Draft &
   Progress & {
-    /**
-     * The same for every attempt to send this draft, so that a backend that reads
-     * it can tell a repeated request from a new one. Not every version does.
-     */
+    /** The same for every attempt to send this draft: the backend answers a repeated one with the execution it started. */
     key: string;
     /** Whose draft it is. What ends after a sign-out must not touch the next person's. */
     owner: number;

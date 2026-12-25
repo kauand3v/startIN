@@ -52,7 +52,7 @@ test.describe("when something is wrong", () => {
   test.describe("an answer that is lost on the way", () => {
     test.use({ expected: [/ERR_FAILED.*\/api\/backend\/runs/] });
 
-    test("is said, with a way to see that the execution did start", async ({ page }) => {
+    test("is said, and sending it again opens the execution that did start", async ({ page }) => {
       await signIn(page, "member");
       await page.goto("/");
       // The backend gets the objective, and the browser never hears of it.
@@ -66,8 +66,14 @@ test.describe("when something is wrong", () => {
       const unsure = page.getByRole("alert").filter({ hasText: "The execution may have started anyway." });
       await expect(unsure).toBeVisible();
       await expect(composer(page)).toHaveValue("One step with a lost answer");
-      await unsure.getByRole("link", { name: "Look at the executions" }).click();
-      await expect(page.getByRole("link", { name: /One step with a lost answer/ })).toHaveCount(1);
+      const started = async () =>
+        ((await backend("member", "/runs?limit=100")).body as { id: string; objective: string }[]).filter((r) => r.objective === "One step with a lost answer");
+      const [first] = await started();
+      await page.unroute("**/api/backend/runs");
+      await page.getByRole("button", { name: "Execute" }).click();
+      await page.waitForURL(/\?run=/);
+      expect(new URL(page.url()).searchParams.get("run")).toBe(first!.id);
+      expect(await started()).toHaveLength(1);
     });
   });
 

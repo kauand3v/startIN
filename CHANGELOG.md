@@ -63,6 +63,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 - Control Center with the health of the backend, through a server-side proxy. ([#5])
 - Control Center to work in: write objectives, follow the agents, decide approvals, search documents, read the history, the audit log, use and cost. Sign-in with an API key, kept in an encrypted cookie. ([#29])
+- In the Control Center: what an execution waits for, a place to say what became of an action in doubt, and reinstating a suspended agent. ([#31])
+- `available` for each agent in `GET /api/v1/workspace`, which now also lists suspended agents. ([#31])
 - `GET /api/v1/workspace`, which tells a client its role, the features, the limits, the agents and the providers. ([#29])
 
 **Developer experience**
@@ -96,6 +98,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 ### Security
 
 - An approved call is checked again right before it is sent, also against the agent's suspension and expiry, the key that asked for the run, and changes of the tool's configuration since the request. ([#30])
+- Credentials that a model provider or a crash repeats in its error text are removed before the error is stored with the run and shown. ([#31])
+- With `TOOL_APPROVAL_SECOND_PERSON`, a request that does not say who asked for it can be rejected or revoked, and no longer approved. That concerns requests made before [#30]. ([#31])
 - API keys bound to one tenant, stored as hashes, with expiry and revocation. The shared development key is refused in production. ([#11])
 - Runs, documents, conversations, approvals and audit events are isolated per tenant. ([#11])
 - Secrets can be read from files, and are redacted from logs. ([#11])
@@ -132,11 +136,13 @@ Relevant if you deployed `main` during December:
 - API keys created before roles existed are `admin`. Replace them with narrower ones. ([#12])
 - Callers must accept the current image notice again. Until then, runs with images answer `428`. ([#27])
 - A connector's `GET` without `read_risk` waits for approval in runs that involve images. ([#25])
-- The Control Center needs `SESSION_SECRET`, or a restart signs everybody out. The production stack sends its cookie over HTTPS only. ([#29])
+- The Control Center asks everybody to sign in with an API key and needs `RUNS_API_ENABLED=true`. Set `SESSION_SECRET`, or a restart signs everybody out. The production stack sends its cookie over HTTPS only. ([#29])
 - The backend image is larger, and image screening needs about 1.5 GB more memory when image input is on. ([#27])
-- Clients that poll a run have to handle the status `waiting`. A run no longer finishes while an approval is open. ([#30])
-- Before you go back to an earlier version, end the waiting runs. Earlier code cannot read them. See [Upgrading and going back](docs/execution-recovery.md#upgrading-and-going-back). ([#30])
-- A run that failed before the upgrade can be resumed only when none of its tasks may have changed something. ([#30])
+- **Breaking:** clients that poll a run have to handle the status `waiting`. A run no longer finishes while an approval is open, and goes on by itself after the decision. Do not start a second run for the next step. [What changes for a client](docs/execution-recovery.md#what-changes-for-a-client-of-the-api). ([#30])
+- **Breaking:** new values in answers: `waiting` for runs and tasks, `unknown` for tool calls, `revoked` for approvals. ([#30])
+- Let the runs in progress finish first. One that the upgrade interrupts, or that ended badly before it, can be resumed only when none of its tasks may have changed something. ([#30])
+- To go back to an earlier version, restore the backup from before the upgrade. Earlier code cannot read waiting runs or revoked approvals, and it ignores suspended agents. [Going back](docs/execution-recovery.md#going-back-to-an-earlier-version). ([#30])
+- The Control Center and the backend have to be of the same version. ([#29])
 
 ## Earlier prototypes
 
@@ -167,3 +173,4 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#28]: https://github.com/kauand3v/startIN/pull/28
 [#29]: https://github.com/kauand3v/startIN/pull/29
 [#30]: https://github.com/kauand3v/startIN/pull/30
+[#31]: https://github.com/kauand3v/startIN/pull/31

@@ -56,6 +56,11 @@ describe("the graph of a run", () => {
     const graph = (approvals = [approval()]) => buildGraph(run({ tasks: [heldTask()] }), approvals).nodes.find((n) => n.kind === "approval");
     expect(graph()).toMatchObject({ id: "ap-1", status: "pending", title: "crm.add_note" });
     expect(graph([approval({ status: "executed" })])!.status).toBe("executed");
+    // After the decision the call says what became of it, and the request stays on the graph.
+    const decided = (status: string, known: ReturnType<typeof approval>[]) =>
+      buildGraph(run({ tasks: [task({ id: "t1", tool_calls: [{ tool: "crm.add_note", status, approval_id: "ap-1" }] })] }), known).nodes.find((n) => n.kind === "approval")!.status;
+    expect(decided("executed", [approval({ status: "executed" })])).toBe("executed");
+    expect(decided("denied", [])).toBe("rejected"); // Made by the run that this one resumes.
     const { nodes } = buildGraph(run({ tasks: [heldTask()] }), [approval()]);
     expect(graph()!.y).toBeGreaterThan(nodes.find((n) => n.id === "t1")!.y + NODE_HEIGHT);
   });

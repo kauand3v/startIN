@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { approval, tool, workspace } from "@/test/fixtures";
+import { approval, doubt, tool, workspace } from "@/test/fixtures";
 import { goTo } from "@/test/navigation";
 import { problem, server, show } from "@/test/render";
 import { useToasts } from "@/stores/toasts";
@@ -28,6 +28,13 @@ describe("approvals", () => {
     for (const name of ["Waiting (1)", "Approved (2)", "Denied (1)", "Expired (1)"]) expect(screen.getByRole("radio", { name })).toBeVisible();
     await user.click(screen.getByRole("radio", { name: "Expired (1)" }));
     expect(screen.getByRole("list", { name: "Requests" })).toHaveTextContent("crm.delete");
+  });
+
+  it("come after the actions nobody knows the outcome of", async () => {
+    server({ approvals: requests, routes: { "GET /api/backend/operations": [doubt()] } });
+    show(<Governance />);
+    expect(within(await screen.findByRole("region", { name: "Needs checking" })).getByRole("article")).toHaveTextContent("crm.add_note");
+    expect(screen.getByRole("tab", { name: /Approvals/ })).toHaveTextContent("2");
   });
 
   it("open from a link, also one that is not in the list", async () => {

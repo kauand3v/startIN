@@ -7,6 +7,7 @@ import {
   conversationSchema,
   documentSchema,
   healthSchema,
+  operationSchema,
   readinessSchema,
   registryAgentSchema,
   runSchema,
@@ -217,6 +218,13 @@ export const api = {
   reject: (id: string, reason?: string) =>
     once(`reject ${id}`, () =>
       call(`${B}/approvals/${enc(id)}/reject`, approvalSchema, { method: "POST", json: reason ? { reason } : {} }),
+    ),
+
+  operations: (params: { status?: string; run_id?: string; limit?: number } = {}, signal?: AbortSignal) =>
+    call(`${B}/operations${query(params)}`, z.array(operationSchema), { signal }),
+  resolveOperation: (id: string, outcome: "done" | "not_done", note?: string) =>
+    once(`resolve ${id} ${outcome}`, () =>
+      call(`${B}/operations/${enc(id)}/resolve`, operationSchema, { method: "POST", json: { outcome, ...(note ? { note } : {}) } }),
     ),
 
   audit: (params: { action?: string; since?: string; limit?: number }, signal?: AbortSignal) =>

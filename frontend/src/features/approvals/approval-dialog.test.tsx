@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Approval, Run } from "@/lib/api/schemas";
-import { approval, heldTask, run, workspace } from "@/test/fixtures";
+import { approval, doubt, heldTask, run, waitingRun, workspace } from "@/test/fixtures";
 import { problem, server, show } from "@/test/render";
 import { useToasts } from "@/stores/toasts";
 import { ApprovalDialog } from "./approval-dialog";
@@ -67,6 +67,15 @@ describe("a request for approval", () => {
     expect(backend.to(APPROVE)).toHaveLength(1); // Never retried on its own.
   });
 
+  it("says so when the server wants a second person to decide", async () => {
+    const reason = "someone other than who started the run must approve it (TOOL_APPROVAL_SECOND_PERSON)";
+    const { user, onOpenChange } = open(approval(), { routes: { [APPROVE]: problem(403, reason) } });
+    await user.click(await screen.findByRole("button", { name: "Approve and run" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Someone other than who started the run must approve it");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(useToasts.getState().toasts).toEqual([]);
+  });
+
   it("does not pretend when the backend does not answer", async () => {
     const { user, backend } = open(approval(), { routes: { [APPROVE]: problem(502, "The startIN backend cannot be reached.", "backend_unreachable") } });
     await user.click(await screen.findByRole("button", { name: "Approve and run" }));
@@ -99,6 +108,24 @@ describe("a request for approval", () => {
     expect(screen.getByText("Needs checking")).toBeVisible();
   });
 
+  it("stays open to be settled when the answer of an approved action was lost, and does not call it a failure", async () => {
+    const lost = approval({ status: "failed", outcome_unknown: true, operation_id: "op-1", error: "the CRM closed the connection" });
+    const { user, onOpenChange, backend } = open(approval(), { of: waitingRun(), routes: { [APPROVE]: lost, "POST /api/backend/operations/op-1/resolve": doubt({ status: "succeeded" }) } });
+    await user.click(await screen.findByRole("button", { name: "Approve and run" }));
+    await waitFor(() => expect(backend.to(APPROVE)).toHaveLength(1));
+    expect(useToasts.getState().toasts).toEqual([]);
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("records what a person found out about an approved action in doubt", async () => {
+    const RESOLVE = "POST /api/backend/operations/op-1/resolve";
+    const { user, onOpenChange, backend } = open(approval({ status: "failed", outcome_unknown: true, operation_id: "op-1" }), { routes: { [RESOLVE]: doubt({ status: "succeeded" }) } });
+    await user.type(await screen.findByLabelText(/How you know/), "It is on the contact");
+    await user.click(screen.getByRole("button", { name: "It happened" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(backend.to(RESOLVE).map((c) => c.body)).toEqual([{ outcome: "done", note: "It is on the contact" }]);
+  });
+
   it("warns when the values may come from an image", async () => {
     open(approval({ run_has_images: true }));
     expect(await screen.findByText(/may come from what an image says/)).toBeVisible();
@@ -106,9 +133,9 @@ describe("a request for approval", () => {
 
   it("says whether the execution waits for the decision", async () => {
     const first = open();
-    expect(await screen.findByText(/The execution did not wait for it/)).toBeVisible();
+    expect(await screen.findByText("The tool runs as soon as you approve.")).toBeVisible();
     first.unmount();
-    open(approval(), { of: run({ status: "waiting", finished_at: null, tasks: [heldTask()] }) });
+    open(approval(), { of: waitingRun() });
     expect(await screen.findByText(/goes on after your decision/)).toBeVisible();
   });
 });

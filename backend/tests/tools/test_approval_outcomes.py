@@ -331,6 +331,22 @@ def test_with_a_second_person_nobody_approves_their_own_run(path, tool):
     server.close()
 
 
+def test_with_a_second_person_it_must_be_known_who_asked(path, tool):
+    """As with a request from before who asked was recorded: it cannot be told
+    that whoever approves is someone else."""
+    server = Server(path, tool, second_person=True)
+
+    async def go():
+        record = await server.ask(requested_by=[])
+        with pytest.raises(ApprovalForbiddenError, match="not known who started it"):
+            await server.approve(record, by=BOB)
+        assert server.approval(record).status is A.PENDING
+        return await server.approvals.reject(record.approval_id, decided_by=BOB, tenant_id="acme")
+
+    assert asyncio.run(go()).status is A.REJECTED and tool.calls == []
+    server.close()
+
+
 def test_without_the_setting_the_rule_does_not_apply(server):
     async def go():
         return await server.approve(await server.ask(), by=ALICE)

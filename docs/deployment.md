@@ -243,6 +243,10 @@ which are sent to the models of the agents' chains that can see images. See
 
 ## Upgrading
 
+Read "Before you upgrade" in the [changelog](../CHANGELOG.md#before-you-upgrade-a-running-copy)
+first. The backend and the Control Center have to be of the same release: the
+Control Center signs people in through a route that earlier backends do not have.
+
 ```bash
 docker compose -f docker-compose.prod.yml exec backend \
   python -m app.core.backup /data/backups/before-0.7.0.db     # see Backups
@@ -272,9 +276,10 @@ Set `KOREAI_VERSION` back to the previous release and run `up -d --wait` again
 (the same note on Redis health applies).
 The backend only adds tables and columns, never drops them, but a release may
 write data an older one cannot read: if the older backend fails to start or misbehaves,
-restore the backup taken before the upgrade. In particular, end the runs that
-wait for a person before going back to a version from before runs could wait: see
-[Upgrading and going back](execution-recovery.md#upgrading-and-going-back).
+restore the backup taken before the upgrade. That is the case for a version from
+before runs could wait: it cannot read a waiting run or a revoked approval, and it
+**ignores suspended agents**. See
+[Going back to an earlier version](execution-recovery.md#going-back-to-an-earlier-version).
 
 ## Backups
 

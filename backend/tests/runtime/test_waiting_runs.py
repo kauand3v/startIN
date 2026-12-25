@@ -14,6 +14,7 @@ from app.agents import AgentRegistry, GuardianAgent, KnowledgeAgent, LLMAgent
 from app.agents.llm_agent import TOOLS_NOTICE
 from app.core.db import SQLiteDatabase
 from app.core.llm import LLMError, ProviderUnavailableError, ToolCall
+from app.core.llm.errors import error_for_status
 from app.knowledge import RetrievedChunk
 from app.memory import ConversationStore, SQLiteRunStore
 from app.orchestration import (
@@ -1201,3 +1202,91 @@ def test_what_the_guardian_lets_pass_is_kept_as_it_was(path):
     run = asyncio.run(p.start())
     asked = p.store.checkpoint(run.id, "task-1").messages[-1]
     assert asked.content == "Sending it." and asked.tool_calls == reply.tool_calls
+
+
+def replying(result=None, error=None):
+    """The tools, with a ``crm.send`` that answers this."""
+
+    class Replying(EchoTool):
+        async def invoke(self, arguments):
+            self.calls.append(arguments)
+            if error is not None:
+                raise error
+            return result
+
+    return Replying("crm.send", access=ToolAccess.WRITE), EchoTool("crm.find")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"result": {"token": SECRET}},
+        {"error": ToolError(f"bad token {SECRET}", effect=Effect.NONE)},
+        {"error": ToolError(f"no answer for {SECRET}")},
+        {"error": RuntimeError(f"crashed with {SECRET}")},
+    ],
+    ids=["result", "refused", "in-doubt", "crash"],
+)
+def test_a_credential_the_external_system_answers_with_is_not_stored(path, answer):
+    p = Process(path, tools=replying(**answer), analyst=[send(), "Asked."])
+
+    async def go():
+        run = await p.approve(await p.start())
+        assert SECRET not in everything_stored(p)
+        for operation in p.executor.operations.list(tenant_id="acme"):
+            if not operation.settled:
+                p.executor.resolve(operation.id, Outcome.DONE, actor=BOB)
+        await p.settle()
+        return p.store.get(run.id)
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.COMPLETED and len(p.send.calls) == 1
+    assert SECRET not in everything_stored(p)
+    assert all(SECRET not in message.content for asked in p.asked() for message in asked)
+
+
+def test_a_credential_in_the_answer_of_an_agent_is_not_stored(path):
+    p = Process(path, analyst=[send(), f"The token is {SECRET}."])
+    p.orch.guardian = GuardianAgent()
+
+    async def go():
+        return await p.approve(await p.start())
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.FAILED and "blocked by guardian" in run.error
+    assert SECRET not in everything_stored(p)
+
+
+@pytest.mark.parametrize("where", ["planner", "analyst"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        error_for_status("mock", 401, f'{{"error": "invalid key {SECRET}"}}'),
+        error_for_status("mock", 503, f"upstream refused {SECRET}"),
+    ],
+    ids=["refused", "unavailable"],
+)
+def test_a_credential_in_the_error_of_a_model_provider_is_not_stored(path, where, error):
+    plan = plan_json(("a", "analyst", []))
+    scripts = {"planner": [error] * 3, "analyst": ["x"]}
+    if where == "analyst":
+        scripts = {"planner": [plan], "analyst": [send(), error, error, error]}
+    p = Process(path, **scripts)
+
+    async def go():
+        run = await p.start(agent=None)
+        return await p.approve(run) if run.status is RunStatus.WAITING else run
+
+    run = asyncio.run(go())
+    assert run.status is RunStatus.FAILED and "[REDACTED]" in run.model_dump_json()
+    assert SECRET not in everything_stored(p)
+
+
+def test_a_credential_in_a_crash_is_not_stored(path):
+    def crash(request):
+        raise RuntimeError(f"cannot connect with {SECRET}")
+
+    p = Process(path, analyst=[crash])
+    run = asyncio.run(p.start())
+    assert run.status is RunStatus.FAILED and "cannot connect with [REDACTED]" in run.error
+    assert SECRET not in everything_stored(p)

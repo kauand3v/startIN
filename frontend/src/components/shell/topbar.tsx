@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useNow } from "@/hooks/use-now";
 import { useSystemStatus } from "@/hooks/use-system-status";
 import { api } from "@/lib/api/client";
-import { useApprovals, useRuns, useWorkspace } from "@/lib/api/queries";
+import { useApprovals, useDoubts, useRuns, useWorkspace } from "@/lib/api/queries";
 import { isWaiting } from "@/lib/execution";
 import { formatAgo, humanize } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -119,11 +119,13 @@ function Notifications() {
   const router = useRouter();
   const now = useNow(30_000);
   const waiting = (useApprovals().data ?? []).filter((a) => isWaiting(a, now || undefined));
+  const doubts = useDoubts();
+  const needed = waiting.length + doubts.length;
   const failed = (useRuns().data ?? [])
     .filter((run) => run.status === "failed" && now - new Date(run.finished_at ?? run.created_at).getTime() < RECENT_MS)
     .slice(0, 5);
   const label =
-    waiting.length > 0 ? `Notifications, ${waiting.length} waiting for a decision` : "Notifications";
+    needed > 0 ? `Notifications, ${needed} waiting for a decision` : "Notifications";
   return (
     <Menu
       className="w-80"
@@ -134,12 +136,12 @@ function Notifications() {
           className="relative grid size-10 place-items-center rounded-lg text-ivory-soft hover:bg-ivory/[0.06] hover:text-ivory"
         >
           <Bell className="size-5" strokeWidth={1.7} />
-          {waiting.length > 0 && <span className="absolute right-2 top-2 size-2.5 rounded-full border-2 border-ink bg-coral" />}
+          {needed > 0 && <span className="absolute right-2 top-2 size-2.5 rounded-full border-2 border-ink bg-coral" />}
         </button>
       }
     >
       <MenuLabel>Waiting for a decision</MenuLabel>
-      {waiting.length === 0 && <p className="px-2.5 pb-2 text-sm text-ivory-soft">Nothing is waiting.</p>}
+      {needed === 0 && <p className="px-2.5 pb-2 text-sm text-ivory-soft">Nothing is waiting.</p>}
       {waiting.slice(0, 6).map((approval) => (
         <MenuItem key={approval.id} onSelect={() => router.push(`/governance?approval=${approval.id}`)}>
           <AgentGlyph name={approval.agent ?? "system"} />
@@ -148,6 +150,15 @@ function Notifications() {
             <span className="block text-xs text-ivory-mute">
               {humanize(approval.agent ?? "An agent")}, {formatAgo(approval.created_at, now)}
             </span>
+          </span>
+        </MenuItem>
+      ))}
+      {doubts.slice(0, 6).map((doubt) => (
+        <MenuItem key={doubt.id} onSelect={() => router.push(doubt.run_id ? `/executions/${doubt.run_id}` : "/governance")}>
+          <AgentGlyph name={doubt.agent ?? "system"} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">Did {doubt.tool} happen?</span>
+            <span className="block text-xs text-ivory-mute">Needs checking, {formatAgo(doubt.started_at ?? doubt.created_at, now)}</span>
           </span>
         </MenuItem>
       ))}

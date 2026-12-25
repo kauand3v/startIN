@@ -15,6 +15,7 @@ import type { Approval } from "@/lib/api/schemas";
 import { approvalStatus, isWaiting } from "@/lib/execution";
 import { actorLabel, agentLabel, formatDateTime, formatFull, humanize } from "@/lib/format";
 import { toast } from "@/stores/toasts";
+import { DoubtForm } from "./doubt";
 
 export const RISK: Record<string, string> = {
   low_risk_read: "Low: only reads",
@@ -72,6 +73,8 @@ function ApprovalBody({ approval, onDone }: { approval: Approval; onDone: () => 
       { id: approval.id, approve, reason: reason.trim() || undefined },
       {
         onSuccess: (decided) => {
+          // It stays open: this is where somebody says what became of it.
+          if (decided.outcome_unknown) return;
           if (!approve) toast.good(`Denied ${decided.tool}`);
           else if (decided.status === "failed") toast.bad(`${decided.tool} was approved, but failed`, new Error(decided.error ?? ""));
           else toast.good(`Approved ${decided.tool}`, decided.status === "executed" ? "It has run." : undefined);
@@ -123,10 +126,13 @@ function ApprovalBody({ approval, onDone }: { approval: Approval; onDone: () => 
       )}
       {approval.outcome_unknown && (
         <p role="alert" className="rounded-tile border border-danger/50 bg-danger/10 p-3 text-sm">
-          The tool was called, but nobody can tell whether it acted. Check it there before asking for it again. startIN does not send it a second time.
+          The tool was called, but nobody can tell whether it acted. startIN does not send it a second time.
         </p>
       )}
       {approval.error && <p className="text-sm text-danger">{approval.error}</p>}
+      {approval.outcome_unknown && approval.operation_id && (
+        <DoubtForm operationId={approval.operation_id} tool={approval.tool} onDone={onDone} />
+      )}
       {/* Also when the request was decided meanwhile: the person must know that their decision did not count. */}
       {decide.error && (
         <p role="alert" className="text-sm text-danger">
@@ -141,7 +147,7 @@ function ApprovalBody({ approval, onDone }: { approval: Approval; onDone: () => 
           <p className="border-t border-line pt-4 text-sm text-ivory-soft">
             {run?.status === "waiting"
               ? "The execution is waiting and goes on after your decision."
-              : "The tool runs as soon as you approve. The execution did not wait for it, so its answer stays as it is."}
+              : "The tool runs as soon as you approve."}
           </p>
           {denying && (
             <Field id="reason" label="Reason, for the audit log (optional)">

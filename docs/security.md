@@ -143,6 +143,7 @@ CI starts this stack and checks it with `prod-smoke-test.sh`. It has not been th
 
 - **Prompt injection is reduced, not solved.** Data is quoted as data and actions need approval. An agent can still be misled in what it writes.
 - **The Guardian matches patterns.** A secret in a format it does not know passes.
+- **What people type is stored as they typed it.** An objective is checked for its length and for blocked patterns, and not for credentials: a key written in one reaches the model and the database. The reason of a decision and the note on an action in doubt are stored too. The reason is checked before a model sees it.
 - **DNS rebinding** between the address check and the connection is not prevented. The domain allowlist is the main control.
 - **PDF and image parsing** runs inside the backend process, with limits. The OCR process is separate and restricted, and it is not a gVisor sandbox.
 - **Text OCR misses** reaches the model, and an instruction written in an image is not detected. Mandatory approval limits the consequences.

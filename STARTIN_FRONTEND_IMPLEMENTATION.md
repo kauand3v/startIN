@@ -1,14 +1,15 @@
 # startIN frontend implementation
 
-What was built on top of `main` at `81bb73d`, what works, what does not, and what is left before
+What was built in pull requests [#29](https://github.com/kauand3v/startIN/pull/29) and
+[#31](https://github.com/kauand3v/startIN/pull/31), what works, what does not, and what is left before
 production. The state before it is in [STARTIN_FRONTEND_AUDIT.md](STARTIN_FRONTEND_AUDIT.md).
 
 | | |
 |---|---|
-| **State** | Pull request [#29](https://github.com/kauand3v/startIN/pull/29). **Not deployed anywhere** |
+| **State** | #29 is in `main`. #31 adapts it to the governed backend of [#30](https://github.com/kauand3v/startIN/pull/30). **Not deployed anywhere** |
 | **Runs against** | The real backend. No screen of the product holds sample data |
-| **Checked by** | 323 unit and component tests, 33 browser tests against the real backend, and the backend's own suite. See [STARTIN_TEST_REPORT.md](STARTIN_TEST_REPORT.md) |
-| **Not checked** | Signing in to the Docker image. A real model was used by hand only |
+| **Checked by** | 343 unit and component tests, 42 browser tests against the real backend, and the backend's own suite. See [STARTIN_TEST_REPORT.md](STARTIN_TEST_REPORT.md) |
+| **Not checked** | A server of its own over HTTPS, real Slack, and load. A real model was used by hand only, before #30 |
 
 ## What was implemented
 
@@ -29,12 +30,18 @@ behind each one in [STARTIN_API_MAPPING.md](STARTIN_API_MAPPING.md).
 Each of these was used in a browser against the real backend, with a scripted model.
 
 - **Objectives**: write, send, follow, cancel, resume. A double click gives one execution. When no
-  answer comes, the page says that the execution may have started anyway.
+  answer comes, the page says that the execution may have started anyway, and sending the same draft
+  again opens that one.
 - **Executions**: history with status and text filters, tasks, dependencies, timeline, tool calls,
   retries, review, citations, tokens and cost. Download as text or JSON.
 - **Orchestration**: the plan as a graph or a timeline, with what each task did.
 - **Agents**: state from the running tasks, recent work, models and tools of each one.
-- **Approvals**: the exact arguments, the agent, the risk and the time left. Approve or deny.
+- **Approvals**: the exact arguments, the agent, the risk and the time left. Approve or deny, and the
+  execution that waited goes on by itself.
+- **Actions in doubt**: an action that was sent and got no answer holds its execution until a person
+  says what happened.
+- **Suspension**: an admin suspends and reinstates an agent, with a reason. A suspended one stays in
+  the list.
 - **Governance**: what each role may do, and the audit log for administrators.
 - **Knowledge**: add, search and delete PDF documents, with the state of their processing.
 - **Conversations**: start, continue, read and delete.
@@ -53,7 +60,6 @@ Each of these was used in a browser against the real backend, with a scripted mo
 | Agent history | Built from the latest executions | One request per execution, and no further back than 100 |
 | Shared-key mode | Sign-in asks for the workspace | Only covered by component and server tests |
 | Integrations | Shows providers, tools and channels, with the setting that turns each on | Nothing is added or changed here, because the backend reads its settings when it starts |
-| Agent suspension | Written for the governance change | Not shown on `main`, and not tested with that change |
 
 ## Depends on the backend
 
@@ -67,20 +73,26 @@ None of these is simulated. The interface says what is missing, or leaves the co
 | Paging of executions | The 100 latest |
 | Users, keys and roles over the API | Keys come from the command line |
 | Memory that can be listed or edited, apart from conversations | Only conversations are shown |
-| Idempotent start and resume | After a lost answer, the interface says that the execution may have started. Before a resume, it names the tools that ran, may have run, or can still be approved |
 
 ## Changes to the backend
 
 | File | Change |
 |---|---|
-| `backend/app/api/routes/workspace.py` | `GET /api/v1/workspace`: caller, features, limits, agents, providers. Read-only, without secrets |
+| `backend/app/api/routes/workspace.py` | `GET /api/v1/workspace`: caller, features, limits, agents, providers. Read-only, without secrets. #31 lists suspended agents too, with `available` |
 | `backend/app/core/llm/circuit.py` | Remembers whether the last call to a model answered |
 | `backend/app/agents/base.py`, `llm_agent.py` | `role`, the description of an agent without its tools |
 | `backend/app/main.py` | Registers the route and gives it the model router |
-| `backend/tests/test_workspace_api.py` | 11 tests |
+| `backend/tests/test_workspace_api.py` | 12 tests |
 | `infrastructure/compose/*.yml` | `SESSION_SECRET` in both files, `SESSION_COOKIE_SECURE` in the production one |
 
-No existing route changed.
+#31 also closed two gaps that its security audit found:
+
+| File | Change |
+|---|---|
+| `backend/app/core/llm/errors.py`, `backend/app/orchestration/engine.py` | A credential that a provider or a crash repeats in its error text is removed before the error is stored |
+| `backend/app/tools/approvals.py` | With `TOOL_APPROVAL_SECOND_PERSON`, a request that does not say who asked for it cannot be approved |
+
+No existing route changed its path or lost a field.
 
 ## Decisions worth knowing
 
@@ -105,7 +117,8 @@ No existing route changed.
 | Script injection | Content-Security-Policy with a nonce. Model output is shown without HTML or images, and links show where they lead |
 | Uploads | Type and size are checked by the backend. Files are served with a policy that lets them run nothing |
 | Approvals | One request at a time, however often it is pressed, no automatic repetition, and the backend decides each one once. Tested with two people at the same time |
-| Double submission | A double click on Execute gives one execution. Tested 12 times in a row in the browser |
+| Double submission | A double click on Execute gives one execution, and so does the same request sent twice. Tested in the browser, and across a restart of the backend in the Docker stack |
+| Secrets in what is stored | An agent that puts a credential in a tool call gets it refused, and the value is in no table of the database. Tested in the browser suite and in the backend's |
 | Errors | The backend's own message for expected problems, never a stack trace |
 | Dependencies | `npm audit`: 0 known vulnerabilities on December 24, 2026 |
 
@@ -115,12 +128,10 @@ of its own.
 
 ## What remains before production
 
-1. **Merge with the governance work.** Tried on a copy: `backend/app/main.py` and `backend/README.md`
-   conflict, in `main.py` where both add a line in the same two places, so both lines stay. Then run
-   the browser tests on top of it, and add a screen for its unresolved operations, which this
-   interface does not cover.
-2. **The images in use.** CI builds them, starts the production stack and opens the first page. Nobody
-   has signed in to the Control Center there yet.
+1. **Real services.** Slack, a hosted model and a real external system have not been tried together with
+   the governed backend. Every test here uses a scripted model and a scripted CRM.
+2. **A second person for approvals.** Off by default. Turn on `TOOL_APPROVAL_SECOND_PERSON` when nobody
+   should approve what they asked for.
 3. **Node.js.** CI and the images use Node.js 20, which gets no more updates. Move both to 22 or 24.
 4. **CI.** Add a job for `npm run e2e`. Today CI runs lint, types, unit tests and the build.
 5. **A rehearsal.** Go through the main screens over HTTPS, with `SESSION_SECRET` set and the model

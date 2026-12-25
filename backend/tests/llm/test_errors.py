@@ -12,6 +12,8 @@ from app.core.llm import (
     RateLimitError,
     is_transient,
 )
+from app.core.llm.errors import error_for_status
+from app.security import secrets
 
 DOWN = ProviderUnavailableError("p", "HTTP 503")
 LIMITED = RateLimitError("p", "HTTP 429")
@@ -54,3 +56,17 @@ def test_outages_and_rate_limits_are_transient(error):
 )
 def test_other_errors_are_not(error):
     assert not is_transient(error)
+
+
+def test_a_key_the_provider_repeats_is_not_in_the_error():
+    # The errors of a run are stored with it and shown to everyone who may read it.
+    secrets.remember("operators-own-key-with-no-known-shape")
+    try:
+        error = error_for_status(
+            "openai",
+            401,
+            "Incorrect API key provided: operators-own-key-with-no-known-shape, sk-" + "a" * 40,
+        )
+    finally:
+        secrets.forget_all()
+    assert str(error) == ("[openai] HTTP 401: Incorrect API key provided: [REDACTED], [REDACTED]")
