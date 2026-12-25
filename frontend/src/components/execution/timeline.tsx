@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { AgentGlyph } from "@/components/agents/glyph";
 import { useNow } from "@/hooks/use-now";
 import type { Run, Span, Trace } from "@/lib/api/schemas";
-import { isTerminal } from "@/lib/execution";
+import { isTerminal, pauses, worked } from "@/lib/execution";
 import { agentLabel, formatDuration, humanize } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Data } from "../ui/surface";
@@ -29,6 +29,7 @@ function labelOf(span: Span, run: Run): string {
 
 /** The steps in the order they started, each under the one it is part of. */
 export function rows(spans: Span[], run: Run): Row[] {
+  const stops = pauses(spans);
   const children = new Map<string | null, Span[]>();
   const ids = new Set(spans.map((s) => s.span_id));
   for (const span of spans) {
@@ -44,7 +45,9 @@ export function rows(spans: Span[], run: Run): Row[] {
         : span.name === "plan" ? "planner"
         : span.name === "review" ? "reviewer"
         : agent;
-      out.push({ span, depth, agent: own, label: labelOf(span, run) });
+      const stop = span.name === "run" && stops.find(({ to }) => to === new Date(span.started_at).getTime());
+      const label = stop ? `Execution, after a wait of ${formatDuration(stop.to - stop.from)}` : labelOf(span, run);
+      out.push({ span, depth, agent: own, label });
       walk(span.span_id, depth + 1, own);
     }
   };
@@ -52,7 +55,7 @@ export function rows(spans: Span[], run: Run): Row[] {
   return out;
 }
 
-/** Every step the backend traced, over time. A step still open grows until it ends. */
+/** Every step the backend traced, over the time it worked. A step still open grows until it ends. */
 export function Timeline({
   run,
   trace,
@@ -70,11 +73,10 @@ export function Timeline({
   const list = useMemo(() => rows(trace?.spans ?? [], run), [trace, run]);
   if (list.length === 0) return <p className="py-6 text-ivory-soft">No step was traced yet.</p>;
 
-  const start = Math.min(...list.map((r) => new Date(r.span.started_at).getTime()));
-  const end = Math.max(
-    ...list.map((r) => (r.span.finished_at ? new Date(r.span.finished_at).getTime() : now)),
-    start + 1,
-  );
+  const stops = pauses(list.map((r) => r.span));
+  const place = (time: string | null) => worked(time ? new Date(time).getTime() : now, stops);
+  const start = Math.min(...list.map((r) => place(r.span.started_at)));
+  const end = Math.max(...list.map((r) => place(r.span.finished_at)), start + 1);
   const width = end - start;
 
   return (
@@ -91,8 +93,8 @@ export function Timeline({
         </div>
         <ul>
           {list.map(({ span, depth, agent, label }) => {
-            const from = new Date(span.started_at).getTime() - start;
-            const to = (span.finished_at ? new Date(span.finished_at).getTime() : now) - start;
+            const from = place(span.started_at) - start;
+            const to = place(span.finished_at) - start;
             const failed = span.status === "error";
             const task = span.name === "task" ? String(span.attributes.task_id ?? "") : null;
             const expanded = open === span.span_id;

@@ -200,11 +200,7 @@ export function Composer({ onStarted, className }: { onStarted: (run: Run) => vo
           {unsure && (
             <>
               {" "}
-              The execution may have started anyway.{" "}
-              <Link href="/executions" className="text-lime underline underline-offset-2">
-                Look at the executions
-              </Link>{" "}
-              before you send it again.
+              The execution may have started anyway. It is safe to send it again: it does not start twice.
             </>
           )}
         </p>

@@ -12,6 +12,8 @@ const ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["GET", /^tools$/],
   ["GET", new RegExp(`^approvals(/${ID})?$`)],
   ["POST", new RegExp(`^approvals/${ID}/(approve|reject)$`)],
+  ["GET", /^operations$/],
+  ["POST", new RegExp(`^operations/${ID}/resolve$`)],
   ["GET", /^audit$/],
   ["GET", /^usage$/],
   ["GET", new RegExp(`^agents(/${ID})?$`)],

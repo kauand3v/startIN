@@ -65,7 +65,7 @@ describe("the composer", () => {
     expect(backend.to(RUNS)).toEqual([]);
   });
 
-  it("keeps the text and the key after a failure, so that a backend that reads the key knows the second try", async () => {
+  it("keeps the text and the key after a failure, so that the backend knows the second try", async () => {
     const backend = server({ routes: { [RUNS]: problem(503, "the backend is shutting down") } });
     const { user } = show(<Composer onStarted={() => {}} />);
     const field = await ready();
@@ -78,6 +78,17 @@ describe("the composer", () => {
     const keys = backend.to(RUNS).map((call) => call.headers.get("idempotency-key"));
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("offers only the agents that may be given work", async () => {
+    const all = workspace();
+    server({ workspace: { ...all, agents: all.agents.map((a) => ({ ...a, available: a.name !== "analyst" })) } });
+    const { user } = show(<Composer onStarted={() => {}} />);
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Execution settings" }));
+    const options = [...(await screen.findByLabelText("Who does the work")).querySelectorAll("option")].map((o) => o.textContent);
+    expect(options).toContain("Only Creative");
+    expect(options).not.toContain("Only Analyst");
   });
 
   it("starts one execution and one conversation for two presses at once, however fast the answer is", async () => {
@@ -101,8 +112,7 @@ describe("the composer", () => {
     const { user } = show(<Composer onStarted={() => {}} />);
     await user.type(await ready(), "Prepare the launch{Enter}");
     const unsure = await screen.findByRole("alert");
-    expect(unsure).toHaveTextContent("did not answer in time. The execution may have started anyway. Look at the executions before you send it again.");
-    expect(screen.getByRole("link", { name: "Look at the executions" })).toHaveAttribute("href", "/executions");
+    expect(unsure).toHaveTextContent("did not answer in time. The execution may have started anyway. It is safe to send it again: it does not start twice.");
     backend.set(RUNS, problem(429, "too many executions are in progress"));
     await user.click(screen.getByRole("button", { name: "Execute" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/^Too many executions are in progress\.$/));

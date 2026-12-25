@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { currentWork, recordOf } from "@/hooks/use-agent-work";
-import { PERMISSIONS, registryAgent, run, summary, task, workspace } from "@/test/fixtures";
+import { registryAgent, run, summary, task, workspace } from "@/test/fixtures";
 import { problem, server, show } from "@/test/render";
 import { Agent } from "./agent";
 import { Agents } from "./agents";
@@ -58,19 +58,19 @@ describe("a profile", () => {
     expect(screen.getByText("1 of 1")).toBeVisible();
   });
 
-  it("does not ask for the registry where the backend has none", async () => {
-    const backend = server({ runs: [] });
+  it("shows who suspended it and why, and leaves the change to an admin", async () => {
+    const entry = registryAgent({ status: "agent_suspended", owner: "Sales operations", suspensions: [{ by_operator: false, reason: "Wrong answers", suspended_by: "key:747121d9dce6", suspended_at: "2026-05-04T10:00:00Z" }] });
+    server({ workspace: workspace({ role: "viewer" }), routes: { "GET /api/backend/agents": [entry] } });
     show(<Agent name="analyst" />);
-    await screen.findByText("crm.add_note");
-    expect(backend.to("GET /api/backend/agents")).toEqual([]);
-    expect(screen.queryByRole("button", { name: "Suspend" })).toBeNull();
+    expect(await screen.findByText("Suspended by Key 747121d9dce6: Wrong answers")).toBeVisible();
+    expect(screen.getByText("Sales operations")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Reinstate" })).toBeNull();
   });
 
-  it("suspends an agent, with a reason, where the backend offers it", async () => {
+  it("suspends an agent, with a reason", async () => {
     const SUSPEND = "POST /api/backend/agents/analyst/suspend";
     const backend = server({
-      workspace: workspace({ principal: { permissions: [...PERMISSIONS.admin, "agents:read", "agents:manage"] } }),
-      routes: { "GET /api/backend/agents": [registryAgent()], [SUSPEND]: registryAgent({ status: "suspended" }) },
+      routes: { "GET /api/backend/agents": [registryAgent()], [SUSPEND]: registryAgent({ status: "agent_suspended" }) },
     });
     const { user } = show(<Agent name="analyst" />);
     await user.click(await screen.findByRole("button", { name: /Suspend/ }));

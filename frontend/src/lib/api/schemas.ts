@@ -17,6 +17,10 @@ const flag = z
   .boolean()
   .nullish()
   .transform((v) => v ?? false);
+const count = z
+  .number()
+  .nullish()
+  .transform((v) => v ?? 0);
 const json = z.record(z.string(), z.unknown());
 
 // Workspace
@@ -27,6 +31,11 @@ export const agentSchema = z.object({
   system: z.boolean(),
   models: z.array(text),
   sees_images: z.boolean(),
+  /** Whether it may be given work now. Its entry under /agents says why not. */
+  available: z
+    .boolean()
+    .nullish()
+    .transform((v) => v ?? true),
 });
 
 export const providerSchema = z.object({
@@ -105,6 +114,10 @@ export const toolCallSchema = z.object({
   result_withheld: flag,
   error: maybe(text),
   approval_id: maybe(text),
+  /** Its record under /operations: only calls that can write, or that a person had to approve. */
+  operation_id: maybe(text),
+  /** Made by the run this one resumes, and not made again. */
+  reused: flag,
   started_at: maybe(time),
   finished_at: maybe(time),
 });
@@ -112,6 +125,7 @@ export const toolCallSchema = z.object({
 export const taskSchema = z.object({
   id: text,
   agent: text,
+  agent_version: maybe(text),
   instruction: text,
   depends_on: list(text),
   status: text,
@@ -121,11 +135,14 @@ export const taskSchema = z.object({
   usage: maybe(usageSchema),
   citations: list(citationSchema),
   tool_calls: list(toolCallSchema),
-  attempts: maybe(z.number()),
+  /** The attempts that failed and were tried again. Going on after a decision is not one. */
   retry_errors: list(text),
   reused: flag,
   started_at: maybe(time),
   finished_at: maybe(time),
+  waiting_since: maybe(time),
+  waited_seconds: count,
+  /** Without the time it waited for a person. */
   latency_ms: maybe(z.number()),
 });
 
@@ -135,10 +152,25 @@ export const runSchema = z.object({
   conversation_id: maybe(text),
   created_by: maybe(text),
   resumed_from: maybe(text),
+  /** The run that took this one up. A run is resumed at most once. */
+  resumed_by: maybe(text),
   attachments: list(
     z.object({ label: text, id: text, media_type: maybe(text), width: maybe(z.number()), height: maybe(z.number()) }),
   ),
   status: text,
+  /** What a person has to do before the run can go on. */
+  waiting_for: list(
+    z.object({
+      task_id: text,
+      tool: text,
+      operation_id: text,
+      approval_id: maybe(text),
+      /** approval: decide the request. review: find out whether the action happened. */
+      reason: text,
+    }),
+  ),
+  waiting_since: maybe(time),
+  waited_seconds: count,
   plan: maybe(
     z.object({
       tasks: z.array(
@@ -234,11 +266,35 @@ export const approvalSchema = z.object({
   result: maybe(z.unknown()),
   error: maybe(text),
   finished_at: maybe(time),
-  /** Newer backends: the tool ran, and nobody can tell whether it acted. */
+  operation_id: maybe(text),
+  /** The call was sent, and nobody can tell whether it happened. */
   outcome_unknown: flag,
   run_has_images: flag,
   conversation_has_image_history: flag,
   image_labels: list(text),
+});
+
+/** One action: a tool call that can change something, or that a person had to approve. */
+export const operationSchema = z.object({
+  id: text,
+  tool: text,
+  access: maybe(text),
+  arguments: maybe(z.unknown()),
+  agent: maybe(text),
+  run_id: maybe(text),
+  task_id: maybe(text),
+  status: text,
+  /** Times it was sent. */
+  attempts: count,
+  approval_id: maybe(text),
+  record: maybe(z.object({ result: maybe(z.unknown()), result_withheld: flag, error: maybe(text) })),
+  cancelled_because: maybe(text),
+  created_at: time,
+  started_at: maybe(time),
+  finished_at: maybe(time),
+  resolved_by: maybe(text),
+  resolution: maybe(text),
+  note: maybe(text),
 });
 
 export const auditEventSchema = z.object({
@@ -268,10 +324,11 @@ export const usageReportSchema = z.object({
   groups: z.array(usageTotalSchema.extend({ key: text })),
 });
 
-/** The agent registry. Served by newer backends; older ones answer 404. */
+/** An agent as its rules see it. Without a registry on the server, only suspensions count. */
 export const registryAgentSchema = z.object({
   name: text,
   status: text,
+  registered: flag,
   version: maybe(z.union([z.string(), z.number()]).transform(String)),
   owner: maybe(text),
   organization: maybe(text),
@@ -398,6 +455,7 @@ export type Trace = z.infer<typeof traceSchema>;
 export type Span = z.infer<typeof spanSchema>;
 export type Tool = z.infer<typeof toolSchema>;
 export type Approval = z.infer<typeof approvalSchema>;
+export type Operation = z.infer<typeof operationSchema>;
 export type AuditEvent = z.infer<typeof auditEventSchema>;
 export type UsageReport = z.infer<typeof usageReportSchema>;
 export type RegistryAgent = z.infer<typeof registryAgentSchema>;

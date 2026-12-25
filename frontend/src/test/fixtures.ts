@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   approvalSchema,
+  operationSchema,
   registryAgentSchema,
   runSchema,
   runSummarySchema,
@@ -9,6 +10,7 @@ import {
   toolSchema,
   workspaceSchema,
   type Approval,
+  type Operation,
   type Run,
   type RunSummary,
   type Span,
@@ -25,14 +27,14 @@ export const T0 = "2026-05-04T10:00:00.000Z";
 export const at = (seconds: number) => new Date(Date.parse(T0) + seconds * 1000).toISOString();
 
 export const PERMISSIONS = {
-  viewer: ["runs:read", "conversations:read", "documents:read", "attachments:read", "tools:read"],
+  viewer: ["runs:read", "conversations:read", "documents:read", "attachments:read", "tools:read", "agents:read"],
   member: [
     "runs:read", "runs:write", "conversations:read", "conversations:write", "documents:read", "documents:write",
-    "attachments:read", "attachments:write", "tools:read",
+    "attachments:read", "attachments:write", "tools:read", "agents:read",
   ],
   admin: [
     "runs:read", "runs:write", "conversations:read", "conversations:write", "documents:read", "documents:write",
-    "attachments:read", "attachments:write", "tools:read", "approvals:decide", "audit:read", "usage:read",
+    "attachments:read", "attachments:write", "tools:read", "agents:read", "agents:manage", "approvals:decide", "audit:read", "usage:read",
   ],
 };
 
@@ -88,8 +90,22 @@ export const summary = (changes: Partial<z.input<typeof runSummarySchema>> = {})
 
 export const heldTask = (approval = "ap-1") =>
   task({
-    id: "t1", agent: "analyst", instruction: "Record the follow-up", status: "succeeded",
-    tool_calls: [{ id: "c1", tool: "crm.add_note", status: "pending_approval", approval_id: approval, arguments: { contact_id: "c42" } }],
+    id: "t1", agent: "analyst", instruction: "Record the follow-up", status: "waiting",
+    tool_calls: [{ id: "c1", tool: "crm.add_note", status: "pending_approval", approval_id: approval, operation_id: "op-1", arguments: { contact_id: "c42" } }],
+  });
+
+/** Stopped until a person decides the request, or until one finds out whether the action happened. */
+export const waitingRun = (reason: "approval" | "review" = "approval", changes: Partial<z.input<typeof runSchema>> = {}) =>
+  run({
+    status: "waiting", finished_at: null, output: null, review: null, tasks: [heldTask()], waiting_since: at(2),
+    waiting_for: [{ task_id: "t1", tool: "crm.add_note", operation_id: "op-1", approval_id: "ap-1", reason }], ...changes,
+  });
+
+export const doubt = (changes: Partial<z.input<typeof operationSchema>> = {}): Operation =>
+  operationSchema.parse({
+    id: "op-1", tool: "crm.add_note", access: "write", arguments: { contact_id: "c42" }, agent: "analyst", run_id: "run-1", task_id: "t1",
+    status: "needs_review", attempts: 1, created_at: T0, started_at: at(1),
+    record: { error: "the CRM closed the connection; the action may or may not have happened" }, ...changes,
   });
 
 export const approval = (changes: Partial<z.input<typeof approvalSchema>> = {}): Approval =>
@@ -107,4 +123,4 @@ export const span = (changes: Partial<z.input<typeof spanSchema>> & { name: stri
   spanSchema.parse({ span_id: `s${++spans}`, status: "ok", attributes: {}, started_at: T0, finished_at: at(1), duration_ms: 1000, ...changes });
 
 export const registryAgent = (changes: Partial<z.input<typeof registryAgentSchema>> = {}) =>
-  registryAgentSchema.parse({ name: "analyst", status: "active", ...changes });
+  registryAgentSchema.parse({ name: "analyst", status: "active", registered: true, ...changes });

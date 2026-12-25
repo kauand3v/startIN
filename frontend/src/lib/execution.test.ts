@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { approval, at, heldTask, run, span, task, workspace } from "@/test/fixtures";
+import { approval, at, run, span, task, waitingRun, workspace } from "@/test/fixtures";
 import {
-  agentStates, approvalStatus, canResume, concurrency, durationMs, handoffs, isWaiting, progressOf, repeatableCalls,
+  agentStates, approvalStatus, canResume, concurrency, durationMs, handoffs, isWaiting, pauses, progressOf, waitedMs, worked,
 } from "./execution";
 
 const { agents } = workspace();
@@ -11,6 +11,13 @@ const lines = (...args: Parameters<typeof agentStates>) =>
 describe("what each agent is doing", () => {
   it("is nothing without an execution", () => {
     expect(new Set(Object.values(lines(agents, undefined)))).toEqual(new Set(["idle: Idle"]));
+  });
+
+  it("is nothing for an agent that gets no work, and it says so", () => {
+    const stopped = agents.map((a) => ({ ...a, available: a.name !== "analyst" }));
+    expect(lines(stopped, undefined)).toMatchObject({ analyst: "idle: Gets no work now", creative: "idle: Idle" });
+    // What it did before it was stopped stays what it was.
+    expect(lines(stopped, run())).toMatchObject({ analyst: "done: 1 task done" });
   });
 
   it("while the plan is written", () => {
@@ -37,10 +44,10 @@ describe("what each agent is doing", () => {
     });
   });
 
-  it("when a tool waits for a person, and after the decision", () => {
-    const held = run({ tasks: [heldTask()] });
-    expect(lines(agents, held, [approval()])).toMatchObject({ analyst: "held: Asked to use crm.add_note" });
-    expect(lines(agents, held, [approval({ status: "executed" })])).toMatchObject({ analyst: "done: 1 task done" });
+  it("when a tool waits for a person, to decide or to check", () => {
+    expect(lines(agents, waitingRun())).toMatchObject({ analyst: "held: Asked to use crm.add_note" });
+    expect(lines(agents, waitingRun("review"))).toMatchObject({ analyst: "held: Nobody knows whether crm.add_note acted" });
+    expect(lines(agents, waitingRun("approval", { waiting_for: [] }))).toMatchObject({ analyst: "held: Waiting for a decision" });
   });
 
   it("when something failed or was blocked", () => {
@@ -65,8 +72,8 @@ describe("what each agent is doing", () => {
 
 describe("progress", () => {
   it("counts finished tasks, and is unknown before there is a plan", () => {
-    const tasks = ["succeeded", "failed", "skipped", "running", "pending"].map((status, i) => task({ id: `t${i}`, status }));
-    expect(progressOf(run({ tasks }))).toEqual({ total: 5, succeeded: 1, failed: 1, skipped: 1, running: 1, waiting: 1, percent: 60 });
+    const tasks = ["succeeded", "failed", "skipped", "running", "pending", "waiting"].map((status, i) => task({ id: `t${i}`, status }));
+    expect(progressOf(run({ tasks }))).toEqual({ total: 6, succeeded: 1, failed: 1, skipped: 1, running: 1, queued: 1, waiting: 1, percent: 50 });
     expect(progressOf(run({ tasks: [], plan: null })).percent).toBeNull();
   });
 });
@@ -94,6 +101,24 @@ describe("time", () => {
     expect(concurrency([], 0)).toEqual([]);
   });
 
+  it("leaves out the time a run stood still for a person", () => {
+    const spans = [
+      span({ name: "run", finished_at: at(2) }), span({ name: "task", finished_at: at(2) }),
+      span({ name: "run", started_at: at(3602), finished_at: at(3604) }), span({ name: "task", started_at: at(3602), finished_at: at(3604) }),
+    ];
+    const stops = pauses(spans);
+    expect(stops).toEqual([{ from: Date.parse(at(2)), to: Date.parse(at(3602)) }]);
+    expect([1, 2, 1800, 3602, 3604].map((s) => (worked(Date.parse(at(s)), stops) - Date.parse(at(0))) / 1000)).toEqual([1, 2, 2, 2, 4]);
+    expect(concurrency(spans, Date.parse(at(9000)), 4)).toEqual([1, 1, 1, 1]);
+    // The run that waits now has no pause yet: nothing was traced after it.
+    expect(pauses(spans.slice(0, 2))).toEqual([]);
+  });
+
+  it("counts how long people were waited for, with the wait that goes on", () => {
+    expect(waitedMs({ waited_seconds: 5, waiting_since: null }, Date.parse(at(9)))).toBe(5000);
+    expect(waitedMs({ waited_seconds: 5, waiting_since: at(7) }, Date.parse(at(9)))).toBe(7000);
+  });
+
   it("goes on until the end is known", () => {
     expect(durationMs({ created_at: at(0), finished_at: null }, Date.parse(at(4)))).toBe(4000);
     expect(durationMs({ created_at: at(0), finished_at: at(2) }, Date.parse(at(9)))).toBe(2000);
@@ -107,35 +132,8 @@ describe("resuming", () => {
     expect(canResume(run({ status: "failed", plan: null }))).toBe(false);
     expect(canResume(run({ status: "completed" }))).toBe(false);
     expect(canResume(run({ status: "running" }))).toBe(false);
-  });
-
-  it("warns about calls that would be made again", () => {
-    const calls = [{ tool: "crm.add_note", status: "executed" }, { tool: "crm.get", status: "denied" }];
-    const stopped = run({ status: "failed", tasks: [task({ id: "a", status: "succeeded", tool_calls: calls }), task({ id: "b", status: "failed", tool_calls: calls })] });
-    expect(repeatableCalls(stopped, []).map(({ task: t, call }) => [t.id, call.tool])).toEqual([["b", "crm.add_note"]]);
-  });
-
-  it("warns about calls that a person approved since, or still can, and about those that may have arrived", () => {
-    const held = (id: string) => ({ tool: id, status: "pending_approval", approval_id: id });
-    const stopped = run({
-      status: "cancelled",
-      tasks: [task({ id: "a", status: "failed", tool_calls: [...["done", "broke", "no", "late", "open", "gone"].map(held), { tool: "timeout", status: "failed" }] })],
-    });
-    const known = [
-      approval({ id: "done", status: "executed" }),
-      approval({ id: "broke", status: "failed" }),
-      approval({ id: "no", status: "rejected" }),
-      approval({ id: "late", status: "pending", expires_at: at(-1) }),
-      approval({ id: "open", status: "pending", expires_at: at(9) }),
-    ];
-    expect(repeatableCalls(stopped, known, Date.parse(at(0))).map(({ call, why }) => [call.tool, why])).toEqual([
-      ["done", "it ran"],
-      ["broke", "it may have had an effect"],
-      ["open", "it waits for a decision, and can still be approved"],
-      ["gone", "it was held for a decision that cannot be read here"],
-      ["timeout", "it may have had an effect"],
-    ]);
-    expect(repeatableCalls(stopped, undefined)).toHaveLength(7);
+    expect(canResume(waitingRun())).toBe(false);
+    expect(canResume(run({ status: "failed", resumed_by: "run-2" }))).toBe(false);
   });
 });
 

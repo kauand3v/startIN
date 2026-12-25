@@ -48,7 +48,7 @@ for (const [name, viewport] of [["phone", devices["iPhone 13"].viewport], ["tabl
 
 test("the other views and the dialogs can be used by everybody too", async ({ page }) => {
   test.setTimeout(120_000);
-  const run = await execution("member", "Follow-up for the views and dialogs", "completed", "waiting");
+  const run = await execution("member", "Follow-up for the views and dialogs", "waiting");
   await signIn(page, "admin");
   await page.goto(`/?run=${run.id}`);
   for (const view of ["Immersive", "Focus", "Command"]) {

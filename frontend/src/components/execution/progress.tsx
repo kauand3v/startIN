@@ -23,7 +23,7 @@ export function TaskBar({ run, className }: { run: Run; className?: string }) {
   return (
     <div
       role="img"
-      aria-label={`${progress.succeeded} of ${plural(progress.total, "task")} done, ${progress.running} running, ${progress.failed} failed, ${progress.waiting} queued, ${progress.skipped} skipped`}
+      aria-label={`${progress.succeeded} of ${plural(progress.total, "task")} done, ${progress.running} running, ${progress.failed} failed, ${progress.waiting} waiting for a person, ${progress.queued} queued, ${progress.skipped} skipped`}
       className={cn("flex h-1.5 gap-1", className)}
     >
       {run.tasks.map((task) => (

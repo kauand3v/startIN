@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useNow } from "@/hooks/use-now";
 import type { Task, ToolCall } from "@/lib/api/schemas";
-import { isTaskOver } from "@/lib/execution";
+import { isTaskOver, waitedMs } from "@/lib/execution";
 import { agentLabel, formatDuration, formatFull, formatNumber, modelName, plural } from "@/lib/format";
 import { AgentGlyph } from "../agents/glyph";
 import { Markdown } from "../ui/markdown";
@@ -22,6 +23,7 @@ export function TaskDetail({
   tasks: Task[];
   onPickTask?: (id: string) => void;
 }) {
+  const waited = waitedMs(task, useNow(1_000));
   const above = tasks.filter((t) => task.depends_on.includes(t.id));
   const below = tasks.filter((t) => t.depends_on.includes(task.id));
   const link = (t: Task) =>
@@ -52,7 +54,8 @@ export function TaskDetail({
           ["Started", task.reused ? "Kept from the execution this one resumes" : formatFull(task.started_at)],
           ["Took", <Elapsed key="t" item={task} over={isTaskOver(task.status) || !task.started_at} />],
           ...(task.usage ? [["Tokens", `${formatNumber(task.usage.prompt_tokens)} in, ${formatNumber(task.usage.completion_tokens)} out`] as [string, string]] : []),
-          ...((task.attempts ?? 0) > 1 ? [["Attempts", String(task.attempts)] as [string, string]] : []),
+          ...(waited > 0 ? [["Waited for a person", formatDuration(waited)] as [string, string]] : []),
+          ...(task.retry_errors.length > 0 ? [["Attempts", String(task.retry_errors.length + 1)] as [string, string]] : []),
         ]}
       />
       {task.error && (
@@ -152,6 +155,7 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
             </div>
           )}
           {call.error && <p className="break-words text-sm text-danger">{call.error}</p>}
+          {call.reused && <p className="text-sm text-ivory-soft">Done by the execution this one resumes, and not done again.</p>}
           {call.approval_id && (
             <Link href={`/governance?approval=${call.approval_id}`} className="text-sm text-lime underline underline-offset-2">
               See the approval

@@ -10,7 +10,8 @@ request's tenant and key:
   routes (``404``).
 - ``limits``: the execution limits a run is held to.
 - ``agents``: the agents the tenant's runs may use, and the Planner, Reviewer
-  and Guardian (``system``), each with its model chain.
+  and Guardian (``system``), each with its model chain. One that may not work
+  now, such as a suspended one, is listed too (``available``).
 - ``providers``: every provider startIN has an adapter for, whether it is
   configured, and the models in use with the outcome of their last call.
 
@@ -38,6 +39,7 @@ from app.core.llm import CircuitState, ModelRef, ModelRouter
 from app.orchestration import Orchestrator
 from app.security import AuthMode, Permission, Role
 from app.security.rbac import ROLE_PERMISSIONS
+from app.security.tenants import allowed_agents
 
 router = APIRouter(
     prefix="/api/v1/workspace", tags=["workspace"], dependencies=[Depends(authenticate)]
@@ -100,6 +102,11 @@ class WorkspaceAgent(BaseModel):
         description="Its model chain, first choice first. Empty: it calls no model."
     )
     sees_images: bool
+    available: bool = Field(
+        default=True,
+        description="Whether it may be given work now. When not, such as while it is suspended, "
+        "GET /api/v1/agents says why.",
+    )
 
 
 class ModelInfo(BaseModel):
@@ -207,7 +214,9 @@ def _agents(
     def chain(route: str) -> list[str]:
         return [str(ref) for ref in models.chain(route=route)] if models is not None else []
 
-    specialists = [orchestrator.agents.get(name) for name in orchestrator.agents_for(tenant_id)]
+    names = allowed_agents(orchestrator.tenant_permissions, tenant_id, orchestrator.agents.names())
+    specialists = [orchestrator.agents.get(name) for name in names]
+    working = orchestrator.agents_for(tenant_id)
     agents = [
         WorkspaceAgent(
             name="planner",
@@ -223,6 +232,7 @@ def _agents(
                 system=False,
                 models=chain(agent.name),
                 sees_images=agent.sees_images(),
+                available=agent.name in working,
             )
             for agent in specialists
         ),

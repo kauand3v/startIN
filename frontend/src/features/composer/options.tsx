@@ -16,7 +16,7 @@ export function ComposerOptions() {
   const { data: workspace } = useWorkspace();
   const conversations = useConversations();
   const draft = useComposer();
-  const agents = (workspace?.agents ?? []).filter((agent) => !agent.system);
+  const agents = (workspace?.agents ?? []).filter((agent) => !agent.system && agent.available);
   const chosen = draft.agent ? agents.find((a) => a.name === draft.agent) : null;
   const models = chosen ? chosen.models : (workspace?.default_models ?? []);
   const limits = workspace?.limits;

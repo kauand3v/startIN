@@ -1,4 +1,4 @@
-import { agent, backend, composer, control, crmNotes, execution, expect, ORIGIN, signIn, submit, test } from "./support";
+import { agent, backend, composer, control, crmNotes, execution, expect, ORIGIN, reaches, signIn, submit, test } from "./support";
 
 test.describe("an objective, from the Command Center to the history", () => {
   test("is planned, worked on, held for a person, approved, reviewed and kept", async ({ page }) => {
@@ -20,6 +20,9 @@ test.describe("an objective, from the Command Center to the history", () => {
     // 7. A tool needs a person, and nothing ran yet.
     const waiting = page.getByRole("region", { name: "Pending approvals (1)" });
     await expect(waiting).toBeVisible();
+    await expect(agent(page, "analyst")).toHaveAttribute("data-phase", "held");
+    await expect(page.getByRole("region", { name: "Execution details" })).toContainText("Waiting for a decision");
+    expect((await backend("admin", `/runs/${id}`)).body.status).toBe("waiting");
     expect(await crmNotes()).toHaveLength(before);
 
     // 8. It is looked at in full, 9. and approved.
@@ -33,7 +36,10 @@ test.describe("an objective, from the Command Center to the history", () => {
       { path: "/contacts/c42/notes", body: { text: "Call back on Monday about the renewal" } },
     ]);
 
-    // 10. The execution ends, 11. with a result the Reviewer read.
+    // 10. The same execution goes on with what the tool answered and ends, 11. with a result the Reviewer read.
+    const done = await reaches(id);
+    expect(done).toMatchObject({ status: "completed", resumed_from: null, waiting_for: [] });
+    expect(done.tasks[1]).toMatchObject({ output: "The note for contact c42 was added.", tool_calls: [{ status: "executed" }] });
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Read the result" }).click();
     const result = page.getByRole("dialog", { name: "Result" });
@@ -52,7 +58,7 @@ test.describe("an objective, from the Command Center to the history", () => {
   test("goes on without the tool when a person denies it", async ({ page }) => {
     const before = (await crmNotes()).length;
     await signIn(page, "approver");
-    const run = await execution("member", "Follow-up that will be denied", "completed", "waiting");
+    const run = await execution("member", "Follow-up that will be denied", "waiting");
     await page.goto(`/?run=${run.id}`);
     await page.getByRole("button", { name: "Review and decide" }).first().click();
     const request = page.getByRole("dialog", { name: /asks to use crm\.add_note/ });
@@ -65,7 +71,12 @@ test.describe("an objective, from the Command Center to the history", () => {
     await expect(page.getByRole("list", { name: "Requests" })).toContainText("crm.add_note");
     const [decided] = (await backend("admin", `/approvals?run_id=${run.id}`)).body;
     expect(decided).toMatchObject({ status: "rejected", reason: "The contact asked not to be called" });
+    const done = await reaches(run.id);
+    expect(done.status).toBe("completed");
+    expect(done.tasks[1]).toMatchObject({ output: "The note for contact c42 was not added.", tool_calls: [{ status: "denied" }] });
     expect(await crmNotes()).toHaveLength(before);
+    await page.goto(`/executions/${run.id}?tab=activity`);
+    await expect(page.getByRole("list", { name: "Activity" })).toContainText("Denied crm.add_note");
   });
 
   test("shows its parts and their order as a graph and as a timeline", async ({ page }) => {
@@ -146,7 +157,7 @@ test.describe("decisions", () => {
 
   test("made by two people at once count once", async ({ page, browser }) => {
     const before = (await crmNotes()).length;
-    const run = await execution("member", "Follow-up decided by two people", "completed", "waiting");
+    const run = await execution("member", "Follow-up decided by two people", "waiting");
     const other = await (await browser.newContext()).newPage();
     for (const [who, role] of [[page, "admin"], [other, "approver"]] as const) {
       await signIn(who, role);
@@ -166,7 +177,7 @@ test.describe("decisions", () => {
 
   test("are not possible after the time of the request", async ({ page }) => {
     const before = (await crmNotes()).length;
-    const run = await execution("member", "Follow-up that nobody answers", "completed", "waiting");
+    const run = await execution("member", "Follow-up that nobody answers", "waiting");
     await signIn(page, "admin");
     await page.goto(`/?run=${run.id}`);
     await page.getByRole("button", { name: "Review and decide" }).first().click();
@@ -180,7 +191,7 @@ test.describe("decisions", () => {
   });
 
   test("belong to approvers: the others see the request and cannot decide it, here or past the interface", async ({ page }) => {
-    const run = await execution("member", "Follow-up seen by a member", "completed", "waiting");
+    const run = await execution("member", "Follow-up seen by a member", "waiting");
     await signIn(page, "member");
     await page.goto(`/?run=${run.id}`);
     await page.getByRole("button", { name: "See the request" }).first().click();

@@ -18,10 +18,17 @@ const ACTIONS: Record<string, string> = {
   "run.created": "Execution started",
   "run.cancelled": "Execution cancelled",
   "run.resumed": "Execution resumed",
+  "run.waiting": "Execution waits for a person",
+  "run.continued": "Execution went on",
   "run.limit_exceeded": "Execution limit reached",
   "tool.called": "Tool called",
   "approval.approved": "Tool call approved",
   "approval.rejected": "Tool call denied",
+  "approval.revoked": "Approval revoked",
+  "approval.expired": "Request for approval expired",
+  "approval.refused": "Approval refused",
+  "operation.needs_review": "Action needs checking",
+  "operation.resolved": "Action checked by a person",
   "access.denied": "Access denied",
   "auth.failed": "Sign-in refused",
   "document.uploaded": "Document uploaded",
@@ -35,15 +42,17 @@ const ACTIONS: Record<string, string> = {
   "attachment.deleted": "Image deleted",
   "attachment.expired": "Image expired",
   "attachment.reconciled": "Image storage repaired",
+  "api_key.created": "Key created",
+  "api_key.revoked": "Key revoked",
   "consent.accepted": "Notice accepted",
   "consent.revoked": "Notice withdrawn",
   "audio.transcribed": "Audio transcribed",
   "audio.rejected": "Audio refused",
+  "agent.denied": "Agent refused",
+  "agent.registered": "Agent registered",
   "agent.suspended": "Agent suspended",
   "agent.reinstated": "Agent reinstated",
 };
-/** Only newer backends record these: offered once one is in the log. */
-const NEWER = ["agent.suspended", "agent.reinstated"];
 export const actionLabel = (action: string) => ACTIONS[action] ?? humanize(action);
 
 const DAY = 86_400_000;
@@ -78,7 +87,7 @@ export function Audit() {
   if (workspace.data && !allowed) {
     return <NotAllowed>Only an admin of this workspace reads its audit log.</NotAllowed>;
   }
-  const actions = [...new Set([...Object.keys(ACTIONS).filter((a) => !NEWER.includes(a)), ...(query.data ?? []).map((e) => e.action)])];
+  const actions = [...new Set([...Object.keys(ACTIONS), ...(query.data ?? []).map((e) => e.action)])];
   return (
     <>
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-[14rem_11rem_11rem_1fr]">

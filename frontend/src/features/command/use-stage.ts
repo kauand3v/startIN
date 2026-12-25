@@ -28,7 +28,7 @@ export function useStage() {
     trace,
     approvals,
     agents,
-    states: useMemo(() => agentStates(agents ?? [], run, approvals), [agents, run, approvals]),
+    states: useMemo(() => agentStates(agents ?? [], run), [agents, run]),
     activity: useMemo(() => (run ? activityOf(run, trace, approvals) : []), [run, trace, approvals]),
     progress: useMemo(() => (run ? progressOf(run) : null), [run]),
   };

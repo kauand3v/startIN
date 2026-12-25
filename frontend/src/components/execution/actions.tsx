@@ -3,10 +3,10 @@
 import { CircleStop, Download, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/api/client";
-import { useApprovals, useCan, useCancelRun, useResumeRun } from "@/lib/api/queries";
+import { useCan, useCancelRun, useResumeRun } from "@/lib/api/queries";
 import type { Run } from "@/lib/api/schemas";
-import { canResume, isTerminal, repeatableCalls } from "@/lib/execution";
-import { agentLabel, plural } from "@/lib/format";
+import { canResume, isTerminal } from "@/lib/execution";
+import { plural } from "@/lib/format";
 import { toast } from "@/stores/toasts";
 import { Button, type ButtonProps } from "../ui/button";
 import { ConfirmDialog, Menu, MenuItem } from "../ui/overlay";
@@ -26,7 +26,7 @@ export function RunActions({
   const resume = useResumeRun();
   const [asking, setAsking] = useState<"cancel" | "resume" | null>(null);
   const over = isTerminal(run.status);
-  const repeats = repeatableCalls(run, useApprovals().data);
+  const kept = run.tasks.filter((t) => t.status === "succeeded").length;
 
   return (
     <div className="flex flex-wrap gap-2">
@@ -72,18 +72,15 @@ export function RunActions({
           resume.reset();
         }}
         title="Resume this execution?"
-        description={`A new execution starts with the same plan. ${plural(
-          run.tasks.filter((t) => t.status === "succeeded").length,
-          "finished task",
-        )} ${run.tasks.filter((t) => t.status === "succeeded").length === 1 ? "is" : "are"} kept, and the others start over.`}
-        confirm={repeats.length > 0 ? "Resume anyway" : "Resume"}
-        variant={repeats.length > 0 ? "danger" : "ivory"}
+        description={`A new execution goes on with the same plan. ${plural(kept, "finished task")} ${kept === 1 ? "is" : "are"} kept. What a tool already did is not done again, and what waited for a decision is asked for again.`}
+        confirm="Resume"
+        variant="ivory"
         busy={resume.isPending}
         error={
           resume.error &&
           `${resume.error.message}${
             resume.error instanceof ApiError && resume.error.unanswered
-              ? " The new execution may have started anyway. Look at the executions before you try again."
+              ? " The new execution may have started anyway. It is safe to try again: an execution is resumed only once."
               : ""
           }`
         }
@@ -95,21 +92,7 @@ export function RunActions({
             },
           })
         }
-      >
-        {repeats.length > 0 && (
-          <div role="alert" className="mt-4 rounded-tile border border-amber/50 bg-amber/10 p-3.5 text-sm">
-            <p className="font-medium">Some actions may happen twice</p>
-            <p className="mt-1 text-ivory-soft">Tasks that will start over have used these tools:</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5">
-              {repeats.map(({ task, call, why }, i) => (
-                <li key={call.id ?? i}>
-                  {call.tool}, by {agentLabel(task.agent)}: {why}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </ConfirmDialog>
+      />
     </div>
   );
 }

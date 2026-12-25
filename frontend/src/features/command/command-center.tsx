@@ -15,10 +15,10 @@ import { Composer } from "@/features/composer/composer";
 import { focusComposer } from "@/features/palette/use-shortcuts";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import type { Activity } from "@/lib/activity";
-import { useApprovals, usePendingApprovals } from "@/lib/api/queries";
+import { useApprovals, useDoubts, usePendingApprovals } from "@/lib/api/queries";
 import type { Approval, Run } from "@/lib/api/schemas";
 import { handoffs } from "@/lib/execution";
-import { plural } from "@/lib/format";
+import { agentLabel, plural } from "@/lib/format";
 import { useComposer } from "@/stores/composer";
 import { toast } from "@/stores/toasts";
 import { useUi } from "@/stores/ui";
@@ -48,6 +48,7 @@ export function CommandCenter() {
   const [resultOpen, setResultOpen] = useState(false);
   const review = useDialogFor<Approval>();
   const pending = usePendingApprovals();
+  const doubts = useDoubts();
   // The dialog shows the request as it is now, not as it was when it was opened.
   const reviewed = useApprovals().data?.find((a) => a.id === review.subject?.id) ?? review.subject;
 
@@ -61,6 +62,10 @@ export function CommandCenter() {
     const known = stage.agents?.find((a) => a.name === name);
     if (!known || known.system) {
       toast.info(`${known ? "This agent" : "It"} takes part in every execution`, "It cannot be given an objective of its own.");
+      return;
+    }
+    if (!known.available) {
+      toast.info(`${agentLabel(name)} gets no work now`, "Its profile says why.");
       return;
     }
     useComposer.getState().set({ agent: name });
@@ -115,6 +120,11 @@ export function CommandCenter() {
                 {pending.length > 0 && (
                   <Button variant="ivory" size="sm" onClick={() => review.show(pending[0]!)}>
                     {plural(pending.length, "approval")} waiting
+                  </Button>
+                )}
+                {doubts.length > 0 && (
+                  <Button variant="ivory" size="sm" onClick={() => router.push("/governance")}>
+                    {plural(doubts.length, "action")} to check
                   </Button>
                 )}
                 <ModeSwitch />
