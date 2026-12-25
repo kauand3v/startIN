@@ -181,6 +181,12 @@ secret rotation, monitoring, scaling limits) is `docs/deployment.md`.
   available on the host beforehand.
 - **TLS.** The prod stack binds to `127.0.0.1`; a reverse proxy is required for
   external exposure.
+- **Control Center sessions.** The Control Center keeps the API key of whoever
+  signs in inside an encrypted cookie. Set `SESSION_SECRET` (at least 32
+  characters, `openssl rand -hex 32`) where Compose reads its variables: the
+  shell or `infrastructure/compose/.env`. Without it, a restart signs everybody
+  out. The production stack sends the cookie over HTTPS only, except to
+  `localhost`; `SESSION_COOKIE_SECURE=false` changes that.
 
 ## Known limits / not here yet
 

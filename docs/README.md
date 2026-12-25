@@ -32,7 +32,7 @@ These pages describe `main`. The project is pre-alpha, and nothing here describe
 | [Knowledge and memory](knowledge-memory.md) | Documents, search, citations, conversations and what is stored |
 | [Model providers](providers.md) | Which providers, one route per agent, fallback and cost |
 | [Multimodal](multimodal.md) | Audio transcription and images, with their consent and safeguards. Off by default |
-| [Frontend](frontend.md) | What the Control Center does today |
+| [Frontend](frontend.md) | The Control Center: pages, sign-in, limits and what was tested |
 
 ## Reference and operation
 
@@ -53,7 +53,7 @@ These pages describe `main`. The project is pre-alpha, and nothing here describe
 | [Roadmap](roadmap.md) | What is done, in progress, planned or blocked, and when a milestone counts as done |
 | [Contributing](../CONTRIBUTING.md) | Set up, checks and what a change needs |
 | [Security policy](../SECURITY.md) | How to report a vulnerability |
-| [Screenshots](screenshots.md) and [demonstrations](demonstrations.md) | Captures of the running application, and the environment they come from |
+| [Screenshots](screenshots.md) and [demonstrations](demonstrations.md) | Ten screens and ten recordings of the running application, and how to make them again |
 | [Documentation policy](DOCUMENTATION_MAINTENANCE.md) | Who updates what, and how to check it |
 | [Badges](badges.md) | Where the value of every badge comes from |
 

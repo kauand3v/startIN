@@ -63,6 +63,7 @@ cp production.env.example production.env      # then edit it
 # Create the secret files: see secrets/README.md. For example:
 export KOREAI_SECRETS_DIR=/etc/koreai/secrets
 export KOREAI_VERSION=0.6.0
+export SESSION_SECRET="$(openssl rand -hex 32)"   # keep it: see below
 docker compose -f docker-compose.prod.yml up -d --wait
 # With document knowledge (Qdrant): KNOWLEDGE_ENABLED=true, QDRANT_API_KEY_FILE
 # and EMBEDDING_MODEL (e.g. openai/text-embedding-3-small; the default needs an
@@ -89,9 +90,16 @@ and `/tmp` are writable). Redis requires a password and keeps nothing on disk;
 Qdrant requires an API key; both refuse to start if their secret file is
 empty. Neither is published outside the stack's network.
 
-Keep `KOREAI_VERSION` and `KOREAI_SECRETS_DIR` in the environment of whoever
-runs `docker compose` (for example in a `.env` file next to the compose file,
-which Compose reads by itself), so every later command uses the same values.
+Keep `KOREAI_VERSION`, `KOREAI_SECRETS_DIR` and `SESSION_SECRET` in the
+environment of whoever runs `docker compose` (for example in a `.env` file next
+to the compose file, which Compose reads by itself), so every later command uses
+the same values.
+
+People sign in to the Control Center with their API key, which it keeps in an
+encrypted cookie. `SESSION_SECRET` encrypts that cookie: without it, everybody
+is signed out at each restart. The browser accepts the cookie over HTTPS only,
+so put the Control Center behind the TLS proxy before anybody signs in. See
+[Security](security.md#control-center-sessions) for what the session protects.
 
 ## Health checks
 

@@ -25,10 +25,12 @@ from app.api.routes import (
     tools,
     usage,
     vision,
+    workspace,
 )
 from app.api.routes import metrics as metrics_routes
 from app.core.config import Settings, get_settings
 from app.core.lifecycle import ReadinessCheck, stop_accepting_on_signal
+from app.core.llm import ModelRouter
 from app.core.logging import configure_logging
 from app.governance import AgentGovernance
 from app.integrations.slack import SlackIntegration
@@ -82,6 +84,9 @@ class Services:
     #: or MULTIMODAL_ENABLED off): the hourly cleanup of attachments, whatever
     #: the flags (expiry and deleted conversations). Started with the app.
     attachment_maintenance: AttachmentMaintenance | None = None
+    #: The model router, read by GET /api/v1/workspace (which models serve
+    #: which agent, and whether they answer).
+    models: ModelRouter | None = None
     #: Expires approvals and takes up what waited. Started with the app.
     housekeeping: Housekeeping | None = None
 
@@ -463,6 +468,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         checks=checks,
         multimodal=multimodal,
         attachment_maintenance=attachment_maintenance,
+        models=router,
         housekeeping=housekeeping,
     )
 
@@ -516,6 +522,7 @@ def create_app(
         app.state.knowledge = services.knowledge
         app.state.tooling = services.tooling
         app.state.slack = services.slack
+        app.state.models = services.models
         app.state.multimodal = services.multimodal
         if services.multimodal is not None:
             services.multimodal.start()
@@ -552,6 +559,7 @@ def create_app(
         app.include_router(agents.router)
         app.include_router(audit.router)
         app.include_router(usage.router)
+        app.include_router(workspace.router)
         # Each Slack endpoint answers 404 unless its Slack feature is configured.
         app.include_router(slack.router)
     if settings.memory_enabled:

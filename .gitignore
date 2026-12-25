@@ -32,3 +32,7 @@ infrastructure/compose/secrets/*
 .DS_Store
 .idea/
 .vscode/
+
+# Written by scripts/visual-library, not kept (assets/INVENTORY.md)
+assets/screenshots/*.png
+assets/animations/*.webm

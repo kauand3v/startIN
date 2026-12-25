@@ -1,3 +1,80 @@
+@import "@fontsource-variable/hanken-grotesk/wght.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* startIN design tokens, as RGB channels so that opacity can be applied. */
+:root {
+  --ink: 8 8 7;
+  --ink-side: 12 12 11;
+  --ink-panel: 16 15 14;
+  --ink-raised: 23 22 20;
+  --ink-tile: 31 29 27;
+  --ink-strong: 48 45 41;
+  --ivory: 239 230 218;
+  --ivory-bright: 250 245 237;
+  --ivory-soft: 196 187 175;
+  --ivory-mute: 148 140 129;
+  --lime: 200 242 80;
+  --lime-deep: 141 178 46;
+  --coral: 240 99 60;
+  --violet: 151 136 219;
+  --amber: 236 180 84;
+  --danger: 255 92 92;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    background: rgb(var(--ink));
+  }
+  body {
+    @apply bg-ink font-sans text-base text-ivory antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  ::selection {
+    background: rgb(var(--lime));
+    color: rgb(var(--ink));
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--lime));
+    outline-offset: 2px;
+  }
+  /* The composer is ivory: lime would not stand out on it. */
+  .on-ivory :focus-visible,
+  .on-ivory:focus-visible {
+    outline-color: rgb(var(--ink));
+  }
+  button,
+  [role="button"] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--ink-strong)) transparent;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  .mask-fade-y {
+    mask-image: linear-gradient(to bottom, transparent, black 1.25rem, black calc(100% - 2rem), transparent);
+  }
+}
+
+/* Set by the user in Settings, or by the operating system (see AnimationPreference). */
+[data-motion="reduce"] *,
+[data-motion="reduce"] *::before,
+[data-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

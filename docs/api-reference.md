@@ -6,6 +6,7 @@ The REST API of the startIN backend, version `0.1.0`. The running backend also p
 - [Authentication](#authentication)
 - [Which routes exist](#which-routes-exist)
 - [Endpoints](#endpoints)
+- [Workspace](#workspace)
 - [Runs](#runs)
 - [Approvals and tools](#approvals-and-tools)
 - [Operations](#operations)
@@ -50,7 +51,7 @@ Everything is off by default, and a route that is off answers `404`.
 | Setting | Adds |
 |---|---|
 | always | `/health`, `/ready`, `/docs`, `/openapi.json` |
-| `RUNS_API_ENABLED` | `/api/v1/runs`, `/api/v1/agents`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
+| `RUNS_API_ENABLED` | `/api/v1/runs`, `/api/v1/workspace`, `/api/v1/agents`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
 | `MEMORY_ENABLED` | `/api/v1/conversations` |
 | `KNOWLEDGE_ENABLED` | `/api/v1/knowledge/*` |
 | `TOOLS_ENABLED` | `/api/v1/tools`, `/api/v1/approvals`, `/api/v1/operations` |
@@ -63,13 +64,14 @@ Flags depend on each other. See [Configuration](configuration.md#feature-switche
 
 ## Endpoints
 
-48 operations on 39 paths.
+49 operations on 40 paths.
 
 | Method | Path | Permission | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | none | The process is up |
 | `GET` | `/ready` | none | It can take traffic |
 | `GET` | `/metrics` | `METRICS_TOKEN` | Prometheus metrics |
+| `GET` | `/api/v1/workspace` | `runs:read` | What the caller can see and do here |
 | `POST` | `/api/v1/runs` | `runs:write` | Start a run. `202`. Accepts [`Idempotency-Key`](#start-a-run) |
 | `GET` | `/api/v1/runs` | `runs:read` | Recent runs. `limit` 1 to 100, default 20 |
 | `GET` | `/api/v1/runs/{run_id}` | `runs:read` | One run, complete |
@@ -117,6 +119,37 @@ Flags depend on each other. See [Configuration](configuration.md#feature-switche
 | `POST` | `/api/v1/integrations/slack/interactions` | Slack signature | Approval buttons |
 
 Each Slack route answers `404` until its feature is configured.
+
+## Workspace
+
+`GET /api/v1/workspace` tells a client what it is talking to. The [Control Center](frontend.md) is built on it. It is read-only, calls no model, and holds no key, no address and nothing of another tenant.
+
+```json
+{
+  "version": "0.1.0",
+  "environment": "development",
+  "principal": {
+    "id": "key:35646babae17",
+    "name": "Ana",
+    "role": "member",
+    "tenant_id": "acme",
+    "auth_mode": "api_keys",
+    "permissions": ["attachments:read", "…", "runs:read", "runs:write", "tools:read"]
+  },
+  "features": {"memory": false, "knowledge": false, "tools": false, "attachments": false, "image_input": false, "voice": false, "slack": false, "review": true},
+  "limits": {"max_active_runs": 10, "max_plan_tasks": 8, "max_parallel_agents": 5, "run_timeout_seconds": 600.0, "…": "…"},
+  "default_models": ["ollama/llama3.1"],
+  "agents": [
+    {"name": "analyst", "description": "Analyses data and information, identifies patterns, risks and conclusions.", "system": false, "models": ["ollama/llama3.1"], "sees_images": false}
+  ],
+  "providers": [
+    {"name": "openai", "configured": false, "models": []},
+    {"name": "ollama", "configured": true, "models": [{"ref": "ollama/llama3.1", "used_by": ["default", "planner", "analyst"], "circuit": "closed", "last_call": null}]}
+  ]
+}
+```
+
+The lists are shortened here. `last_call` is the outcome of the last real call to a model, and `null` when the backend has made none. The Planner, the Reviewer and the Guardian have `system: true`.
 
 ## Runs
 

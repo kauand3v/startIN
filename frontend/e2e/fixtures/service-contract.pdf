@@ -1,0 +1,78 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 187 >>
+stream
+BT
+/F1 11 Tf
+14 TL
+50 780 Td
+(Service contract) Tj T*
+() Tj T*
+(This contract covers the booking service for clinics.) Tj T*
+(It starts on January 4 and lasts for twelve months.) Tj T*
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 209 >>
+stream
+BT
+/F1 11 Tf
+14 TL
+50 780 Td
+(Ending the contract) Tj T*
+() Tj T*
+(Either side may end the contract with a notice of 60 days.) Tj T*
+(The notice is given in writing, to the address on the first page.) Tj T*
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R >>
+endobj
+9 0 obj
+<< /Length 159 >>
+stream
+BT
+/F1 11 Tf
+14 TL
+50 780 Td
+(Prices) Tj T*
+() Tj T*
+(The price is 79 per clinic and month.) Tj T*
+(It changes once a year, with a notice of 30 days.) Tj T*
+ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000323 00000 n 
+0000000561 00000 n 
+0000000687 00000 n 
+0000000947 00000 n 
+0000001073 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1283
+%%EOF

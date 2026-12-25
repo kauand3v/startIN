@@ -1,8 +1,28 @@
 // Shared by capture.mjs and record.mjs: one browser setup and the checks every
 // image must pass (no console errors, failed requests, error pages, overlays
 // or text shaped like a credential).
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { cpus, setPriority } from "node:os";
 const { chromium } = createRequire(import.meta.url)("playwright");
+
+// A model on the same computer goes first: otherwise the recording slows the
+// agents down until the backend's time limits stop them.
+setPriority(19);
+
+/**
+ * Keep this program and its browsers on some processor cores, such as "3".
+ * A model on the CPU waits for its slowest thread, so one shared core makes
+ * the whole model slow. With no argument, all cores are used again. Linux only.
+ */
+export function useCores(cores = `0-${cpus().length - 1}`) {
+  const parents = new Map(execFileSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n").map((l) => l.trim().split(/\s+/)));
+  const ours = (pid) => pid === String(process.pid) || (parents.has(pid) && ours(parents.get(pid)));
+  for (const pid of parents.keys()) {
+    if (!ours(pid)) continue;
+    try { execFileSync("taskset", ["-a", "-c", "-p", cores, pid], { stdio: "ignore" }); } catch { /* it has ended */ }
+  }
+}
 
 export const VIEWPORT = { width: 1440, height: 900 };
 export const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3000";
@@ -16,7 +36,8 @@ const SECRETS = [
   /\/(?:home|Users|root)\/\w+/,
 ];
 
-export async function open({ scale = 2, ...options } = {}) {
+/** SCALE=1 draws a quarter of the pixels: smoother recordings on a slow computer. */
+export async function open({ scale = Number(process.env.SCALE ?? 2), ...options } = {}) {
   const browser = await chromium.launch();
   const context = await browser.newContext({
     viewport: VIEWPORT, deviceScaleFactor: scale, colorScheme: "dark", locale: "en-GB",

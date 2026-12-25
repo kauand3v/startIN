@@ -62,6 +62,13 @@ docker run -d -p 6379:6379 redis:8.12-alpine
 QDRANT_TEST_URL=http://localhost:6333 REDIS_TEST_URL=redis://localhost:6379/0 pytest
 ```
 
+Changes to the Control Center also have browser tests. They start the production build and the real backend, with a scripted model, and do not run in CI yet:
+
+```bash
+# in frontend/, once: npx playwright install chromium
+npm run build && npm run e2e
+```
+
 With Docker, you can also test the stacks. Each script builds, starts, checks and removes its own copy:
 
 ```bash

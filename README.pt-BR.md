@@ -11,7 +11,8 @@
 [![CI](https://github.com/kauand3v/startIN/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kauand3v/startIN/actions/workflows/ci.yml)
 [![Status: pré-alfa](assets/badges/status.pt-BR.svg)](docs/roadmap.md)
 [![Python 3.11 e 3.12](assets/badges/python.svg)](backend/pyproject.toml)
-[![Next.js 14](assets/badges/nextjs.svg)](frontend/package.json)
+[![Next.js 16](assets/badges/nextjs.svg)](frontend/package.json)
+[![Licença: MIT](assets/badges/license.pt-BR.svg)](LICENSE)
 [![Documentação](assets/badges/docs.pt-BR.svg)](docs/README.md)
 [![Política de segurança](assets/badges/security.pt-BR.svg)](SECURITY.md)
 
@@ -22,7 +23,27 @@
 Dê um objetivo ao startIN. O Planner divide esse objetivo em tarefas, agentes especializados trabalham nelas ao mesmo tempo e o Reviewer compara o resultado com o que você pediu. Os agentes citam a página dos seus documentos. Quando um deles quer alterar algo em outro sistema, a ação para e espera por uma pessoa.
 
 > [!IMPORTANT]
-> **O startIN está em pré-alfa.** O backend descrito aqui está na `main` e é coberto por testes automatizados que usam um modelo simulado ([detalhes](#o-que-foi-testado-e-como)). Ainda não há versão publicada, nenhuma implantação em produção está documentada e a interface web mostra só a saúde do backend. O trabalho com os agentes é feito pela API ou pelo Slack.
+> **O startIN está em pré-alfa.** O que está descrito aqui está na `main` e é coberto por testes automatizados que usam um modelo simulado ([detalhes](#o-que-foi-testado-e-como)). Ainda não há versão publicada, e nenhuma implantação em produção está documentada. O trabalho com os agentes é feito na interface web, pela API ou pelo Slack.
+
+## Veja funcionando
+
+<p align="center">
+  <a href="docs/screenshots.md"><img src="assets/screenshots/01-command-center.webp" alt="O Command Center do startIN: sete agentes como formas geométricas em torno de uma órbita, execuções recentes, aprovações pendentes e a barra onde se escreve um objetivo" width="100%"></a>
+</p>
+
+**Os agentes trabalham juntos em um objetivo.** O Planner divide o trabalho, e cada agente passa o seu resultado adiante. [Ver a gravação (MP4)](assets/animations/03-agent-task-delegation.mp4).
+
+[![Imagem da gravação: o Planner passou uma tarefa ao Researcher no Command Center](assets/animations/03-agent-task-delegation.webp)](assets/animations/03-agent-task-delegation.mp4)
+
+**Uma pessoa decide o que sai do startIN.** Uma ação que altera algo espera até que alguém leia exatamente o que será enviado.
+
+![Gravação: uma pessoa abre uma ação retida, lê o que a ferramenta receberia e aprova](assets/animations/05-human-approval.gif)
+
+**As respostas vêm dos seus documentos.** Cada trecho indica o documento e a página.
+
+![Gravação: uma pergunta aos documentos devolve trechos com documento e página](assets/animations/07-knowledge-retrieval.gif)
+
+São capturas da aplicação real, com um modelo local pequeno e uma empresa inventada. A espera pelo modelo aparece acelerada. Veja [todas as telas](docs/screenshots.md) e [as dez demonstrações](docs/demonstrations.md).
 
 ## Por que o startIN existe
 
@@ -53,9 +74,11 @@ São três coisas diferentes, que não devem ser lidas como uma só:
 
 | | O que cobre |
 |---|---|
-| **Testado com modelo simulado** | Os testes automatizados do CI e os exemplos de API desta página. O código do startIN é o real. As respostas dos modelos, o Slack, as aplicações conectadas e o Docker da sandbox são simulados |
+| **Testado com modelo simulado** | Os testes automatizados do CI, os testes de navegador do Control Center, que são rodados à mão e ainda não no CI, e os exemplos de API desta página. O código do startIN é o real. As respostas dos modelos, o Slack, as aplicações conectadas e o Docker da sandbox são simulados |
 | **Testado em stacks Docker reais** | O CI constrói as imagens, inicia o backend de desenvolvimento e o stack de produção completo e confere inicialização, saúde, chaves, papéis, backup e restauração. **Nenhum agente roda ali e nenhum modelo é chamado** |
-| **Ainda não testado** | Um run de agentes dentro de um stack Docker com um modelo real, que é o que o Início rápido faz. Contas reais dos quatro provedores, um workspace do Slack, fala para texto e a sandbox gVisor em um servidor |
+| **Ainda não testado** | Um run de agentes dentro de um stack Docker com um modelo real, que é o que o Início rápido faz. Contas reais dos quatro provedores, um workspace do Slack, fala para texto e a sandbox gVisor em um servidor. O Control Center em navegadores que não sejam o Chromium |
+
+As telas e gravações vêm de um uso manual, fora do Docker, com o backend real e um modelo local pequeno. Elas mostram o produto funcionando. Não são um teste que se repete.
 
 ## Arquitetura multiagente
 
@@ -167,26 +190,19 @@ Os dois ficam desligados até você ligar. Veja [Conhecimento e memória](docs/k
 
 ## Control Center
 
-A aplicação web tem hoje uma tela que funciona. Ela mostra se o backend está saudável, a versão, o ambiente e a latência.
+A interface web faz o que os exemplos abaixo fazem com `curl`. Ela está em inglês e chama um run de *execution*.
 
-<p align="center">
-  <a href="docs/screenshots.md"><img src="assets/screenshots/10-system-health.webp" alt="O Control Center do startIN mostra o backend saudável, com versão, ambiente e latência" width="640"></a>
-</p>
+| | |
+|---|---|
+| **Command Center** | Escreva um objetivo, veja os agentes trabalharem nele e decida o que está esperando. Três visões: Command, Immersive e Focus |
+| **Executions, Orchestration, Agents** | O histórico, o plano como grafo ou linha do tempo, e o que cada agente faz e já fez |
+| **Governance** | Aprovações com os argumentos exatos, o que cada papel pode fazer e o log de auditoria |
+| **Knowledge, Workspace** | Documentos, busca, conversas e imagens guardadas |
+| **Integrations, System** | Provedores, ferramentas, serviços, limites, uso e custo |
 
-*Captura real da `main` em `81bb73d`. A página ainda traz o primeiro nome do produto, KoreAI.*
+**Ela mostra só o que o backend informa** e avisa quando algo não está disponível. Você entra com uma chave de API, que fica por 12 horas em um cookie criptografado, que os scripts da página não conseguem ler.
 
-Não há telas para runs, aprovações ou documentos, e `/dashboard` é um protótipo antigo com números simulados. Também não há demonstrações gravadas, porque ainda não existe interação para gravar. [Frontend](docs/frontend.md) diz o que funciona, e [Capturas de tela](docs/screenshots.md) lista o que falta.
-
-<details>
-<summary><strong>Conceito visual: para onde a interface caminha (não implementado)</strong></summary>
-
-<br>
-
-![Conceito visual, não é uma captura de tela: um Control Center escuro com sete agentes desenhados como formas geométricas, uma lista de atividades e aprovações pendentes](assets/brand/control-center-concept.webp)
-
-**Esta é uma imagem de design, não o produto.** O número da versão, a porcentagem, as atividades e as aprovações que aparecem nela são inventados. A nova interface está [em andamento](docs/roadmap.md#frontend) e não está na `main`.
-
-</details>
+Durante um run ela consulta o backend a cada segundo, porque ainda não há um fluxo de eventos. Mostra os 100 runs mais recentes e não tem entrada por voz. [Frontend](docs/frontend.md) traz as páginas, a entrada e os limites.
 
 ## Arquitetura
 
@@ -228,9 +244,9 @@ Um único processo mantém simples o agendamento, os limites e o cancelamento. T
 |---|---|
 | Backend | Python 3.11+, FastAPI, Pydantic v2, httpx |
 | Dados | SQLite, Qdrant, Redis |
-| Control Center | Next.js 14, React 18, TypeScript, Tailwind CSS |
+| Control Center | Next.js 16, React 19, TypeScript, Tailwind CSS |
 | Isolamento | Sandbox gVisor para o código que os agentes pedem para executar. Exige um host preparado e uma permissão |
-| Qualidade | pytest, Ruff, Vitest, ESLint, GitHub Actions |
+| Qualidade | pytest, Ruff, Vitest, Playwright, ESLint, GitHub Actions |
 | Entrega | Docker Compose para desenvolvimento e produção |
 
 Sem framework de agentes e sem SDK de provedor: a orquestração e os adaptadores fazem parte deste repositório.
@@ -266,7 +282,7 @@ Leia o resultado com o `id` da resposta:
 curl localhost:8000/api/v1/runs/<id> -H "X-API-Key: $RUNS_API_KEY" -H "X-Tenant-ID: acme"
 ```
 
-A API interativa fica em <http://localhost:8000/docs> e o Control Center em <http://localhost:3000>. [Primeiros passos](docs/getting-started.md) continua com documentos, ferramentas, aprovações, chaves e a execução sem Docker.
+Ou abra o Control Center em <http://localhost:3000>. Entre com o valor de `RUNS_API_KEY` e o workspace `acme`, e o run aparece em *Executions*. A API interativa fica em <http://localhost:8000/docs>. [Primeiros passos](docs/getting-started.md) continua com documentos, ferramentas, aprovações, chaves e a execução sem Docker.
 
 ## Configuração
 
@@ -387,8 +403,7 @@ O [índice da documentação](docs/README.md) lista todas as páginas.
 
 | Estado | O quê |
 |---|---|
-| **Pronto** | Orquestração, conhecimento, memória, ferramentas, aprovações, agentes governados, runs que esperam uma pessoa e continuam, segurança, observabilidade, etapas de áudio e imagem |
-| **Em andamento**, fora da `main` | Um novo Control Center |
+| **Pronto** | Orquestração, conhecimento, memória, ferramentas, aprovações, agentes governados, runs que esperam uma pessoa e continuam, segurança, observabilidade, etapas de áudio e imagem, o Control Center |
 | **Planejado** | Uma primeira versão, documentos como entrada de runs, streaming, PostgreSQL, mais conectores |
 | **Bloqueado** | Vários backends, até o PostgreSQL estar no lugar |
 

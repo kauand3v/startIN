@@ -8,3 +8,8 @@ coverage
 npm-debug.log*
 Dockerfile
 .dockerignore
+e2e
+tools
+playwright.config.ts
+test-results
+playwright-report

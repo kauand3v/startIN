@@ -256,10 +256,15 @@ Read only with `MULTIMODAL_ENABLED=true`. The behaviour behind each one is in [M
 |---|---|---|
 | `API_URL` | Backend address, read by the Next.js server while it runs | `http://localhost:8000` |
 | `NEXT_PUBLIC_API_URL` | Used when `API_URL` is not set | none |
+| `SESSION_SECRET` | Encrypts the sign-in cookie. At least 32 characters: `openssl rand -hex 32`. Several instances need the same one | A random one per process, so a restart signs everybody out |
+| `SESSION_SECRET_FILE` | A file that holds it. Wins over `SESSION_SECRET` | none |
+| `SESSION_COOKIE_SECURE` | `true` sends the cookie over HTTPS only | Decided per request. `true` in the production stack |
+
+Compose reads `SESSION_SECRET` from the shell or from the `.env` file next to the Compose files.
 
 ## Secrets from files
 
-Any secret can come from a file: `<NAME>_FILE=/run/secrets/name`. Setting both `<NAME>` and `<NAME>_FILE` is an error.
+Any secret can come from a file: `<NAME>_FILE=/run/secrets/name`. Setting both `<NAME>` and `<NAME>_FILE` is an error in the backend.
 
 It works for `RUNS_API_KEY`, `METRICS_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `QDRANT_API_KEY`, `REDIS_URL`, `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and every `secret_env` of a connector.
 

@@ -62,6 +62,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 **Interface**
 
 - Control Center with the health of the backend, through a server-side proxy. ([#5])
+- Control Center to work in: write objectives, follow the agents, decide approvals, search documents, read the history, the audit log, use and cost. Sign-in with an API key, kept in an encrypted cookie. ([#29])
+- `GET /api/v1/workspace`, which tells a client its role, the features, the limits, the agents and the providers. ([#29])
 
 **Developer experience**
 
@@ -116,10 +118,12 @@ No performance figures of the platform have been published. The evaluation of th
 - Documentation aligned with the code of Phases 1 to 7.2b. ([#24])
 - [MIT License](LICENSE) for the Community Edition. ([#28])
 - A documentation set in `docs/`, a Portuguese README, this changelog, the roadmap, contribution and security guides, a register of badges and a maintenance policy. Statements that did not match the code were corrected. They are listed in the [audit](STARTIN_DOCUMENTATION_AUDIT.md). ([#28])
+- Ten screenshots and ten recordings of the running application, with the scripts that make them. ([#29])
 
 ### Removed
 
 - The contributing and licence sections of the README. (`4b4c59c`, 15 December)
+- The simulated `/dashboard` from production builds. It opens only in development. ([#29])
 
 ### Before you upgrade a running copy
 
@@ -128,6 +132,7 @@ Relevant if you deployed `main` during December:
 - API keys created before roles existed are `admin`. Replace them with narrower ones. ([#12])
 - Callers must accept the current image notice again. Until then, runs with images answer `428`. ([#27])
 - A connector's `GET` without `read_risk` waits for approval in runs that involve images. ([#25])
+- The Control Center needs `SESSION_SECRET`, or a restart signs everybody out. The production stack sends its cookie over HTTPS only. ([#29])
 - The backend image is larger, and image screening needs about 1.5 GB more memory when image input is on. ([#27])
 - Clients that poll a run have to handle the status `waiting`. A run no longer finishes while an approval is open. ([#30])
 - Before you go back to an earlier version, end the waiting runs. Earlier code cannot read them. See [Upgrading and going back](docs/execution-recovery.md#upgrading-and-going-back). ([#30])
@@ -160,4 +165,5 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#26]: https://github.com/kauand3v/startIN/pull/26
 [#27]: https://github.com/kauand3v/startIN/pull/27
 [#28]: https://github.com/kauand3v/startIN/pull/28
+[#29]: https://github.com/kauand3v/startIN/pull/29
 [#30]: https://github.com/kauand3v/startIN/pull/30

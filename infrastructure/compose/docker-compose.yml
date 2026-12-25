@@ -160,8 +160,11 @@ services:
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     environment:
-      # Read at runtime by the Next.js server (GET /api/health proxies to the backend).
+      # Read at runtime by the Next.js server: the browser only talks to it.
       API_URL: http://backend:8000
+      # Encrypts the sign-in cookie. Empty: a random key, so a restart signs
+      # everybody out. At least 32 characters: openssl rand -hex 32
+      SESSION_SECRET: ${SESSION_SECRET:-}
     depends_on:
       backend:
         condition: service_healthy

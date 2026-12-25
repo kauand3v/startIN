@@ -1,4 +1,5 @@
-"""Fill the demo tenant through the real API: documents, then real runs.
+"""Fill the demo tenant through the real API: documents, then real runs
+and one conversation.
 
 Usage: STARTIN_API_KEY=... python seed.py <directory with the demo PDFs>
 Every run is executed by the agents and the configured model. Nothing is
@@ -30,6 +31,11 @@ OBJECTIVES = [
     (None, "Using our documents, explain what happens to a coffee delivery that scores 82 "
      "points, then write a two-sentence notice to the supplier."),
 ]
+# Asked in one conversation: the second question needs the memory of the first.
+CONVERSATION = [
+    "What is the opening budget of the Porto store, and how is it split? Answer in one sentence.",
+    "And which part of it is the largest? Answer in one sentence.",
+]
 
 
 def call(method: str, path: str, data: bytes | None = None, kind: str = "application/json"):
@@ -47,6 +53,12 @@ def wait(path: str, pending: set[str]) -> dict:
     return item
 
 
+def run(objective: str, **options: str) -> None:
+    item = call("POST", "/runs", json.dumps({"objective": objective, **options}).encode())
+    item = wait(f"/runs/{item['id']}", {"planning", "running", "reviewing"})
+    print(f"{item['status']:<10} {objective[:70]}", flush=True)
+
+
 def main(documents: Path) -> None:
     for file in sorted(documents.glob("*.pdf")):
         query = urllib.parse.urlencode({"filename": file.name})
@@ -54,10 +66,10 @@ def main(documents: Path) -> None:
         item = wait(f"/knowledge/documents/{item['id']}", {"processing"})
         print(f"{item['status']:<10} {file.name}")
     for agent, objective in OBJECTIVES:
-        body = {"objective": objective, **({"agent": agent} if agent else {})}
-        run = call("POST", "/runs", json.dumps(body).encode())
-        run = wait(f"/runs/{run['id']}", {"planning", "running", "reviewing"})
-        print(f"{run['status']:<10} {objective[:70]}", flush=True)
+        run(objective, **({"agent": agent} if agent else {}))
+    conversation = call("POST", "/conversations")["id"]
+    for question in CONVERSATION:
+        run(question, agent="researcher", conversation_id=conversation)
 
 
 if __name__ == "__main__":

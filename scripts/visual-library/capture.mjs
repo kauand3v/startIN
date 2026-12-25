@@ -24,7 +24,7 @@ for (const { name, path, ready, prepare, signedIn } of SCREENS) {
     await ready(page);
     await prepare?.(page);
     await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(2500); // entrance animations
     const png = join(out, `${name}.png`);
     const found = [...problems, ...(await check(page))];
     if (found.length) {
