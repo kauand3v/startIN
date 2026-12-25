@@ -35,7 +35,7 @@ describe("calls", () => {
     expect((await api.runs(1))[0]!.status).toBe("hibernating");
   });
 
-  it("reads an older backend, without the newer fields", async () => {
+  it("reads a run that has only its first fields", async () => {
     server({ routes: { "GET /api/backend/runs/r": { id: "r", objective: "o", status: "planning", created_at: "2026-01-01T00:00:00Z" } } });
     expect(await api.run("r")).toMatchObject({ tasks: [], plan: null, approval_requests: [], cost: null });
   });

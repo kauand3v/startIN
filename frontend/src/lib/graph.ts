@@ -1,5 +1,5 @@
 import type { Approval, Run, Task } from "./api/schemas";
-import { approvalStatus, heldCalls, isTerminal } from "./execution";
+import { approvalStatus, isTerminal } from "./execution";
 import { plainText } from "./format";
 
 /**
@@ -39,6 +39,12 @@ export const ROW = 232;
 export const APPROVAL_ROW = 76;
 /** Room left between tasks for a line that passes their column. */
 const PASS = 96;
+
+/** The calls a person had to decide. The record keeps the request after the decision. */
+const askedCalls = (task: Task) => task.tool_calls.filter((call) => call.approval_id !== null);
+
+/** What the call itself says of its request, for one that is not in the list, such as that of an earlier run. */
+const requestStatus = (status: string) => ({ pending_approval: "pending", denied: "rejected" })[status] ?? status;
 
 /** The column of each task: one after the last of those it depends on. */
 export function levels(tasks: Pick<Task, "id" | "depends_on">[]): Map<string, number> {
@@ -102,7 +108,7 @@ export function buildGraph(
       ...(columns.get(c) ?? []).map((task) => ({
         task,
         line: null,
-        room: ROW + heldCalls(task).length * APPROVAL_ROW,
+        room: ROW + askedCalls(task).length * APPROVAL_ROW,
         near: mean(task.depends_on.flatMap((id) => middle.get(id) ?? [])),
       })),
       ...lines
@@ -126,7 +132,7 @@ export function buildGraph(
     for (const source of from.length ? from : ["planner"]) {
       edges.push({ id: `${source}>${task.id}`, source, target: task.id, active: task.status === "running", kind: "dependency", via: via(`${source}>${task.id}`) });
     }
-    heldCalls(task).forEach((call, i) => {
+    askedCalls(task).forEach((call, i) => {
       if (!call.approval_id) return;
       const approval = approvals.find((a) => a.id === call.approval_id) ?? null;
       node({
@@ -134,7 +140,7 @@ export function buildGraph(
         kind: "approval",
         agent: task.agent,
         title: call.tool,
-        status: approval ? approvalStatus(approval) : "pending",
+        status: approval ? approvalStatus(approval) : requestStatus(call.status),
         task,
         approval,
         x: x + 8,

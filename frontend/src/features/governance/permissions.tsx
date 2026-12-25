@@ -26,8 +26,6 @@ const ABOUT: Record<string, string> = {
   "agents:read": "See how agents are registered",
   "agents:manage": "Suspend and reinstate agents",
 };
-/** Newer backends have these. Not listed as missing where they may not exist. */
-const NEWER = ["agents:read", "agents:manage"];
 
 export function Permissions() {
   const workspace = useWorkspace();
@@ -36,9 +34,7 @@ export function Permissions() {
     <div className="space-y-10">
       <Loaded query={workspace}>
         {({ principal, features }) => {
-          const names = [
-            ...new Set([...Object.keys(ABOUT).filter((n) => !NEWER.includes(n) || principal.permissions.includes(n)), ...principal.permissions]),
-          ];
+          const names = [...new Set([...Object.keys(ABOUT), ...principal.permissions])];
           return (
             <>
               <div className="grid gap-10 lg:grid-cols-[20rem_1fr]">

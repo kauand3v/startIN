@@ -19,13 +19,15 @@ import { Status } from "@/components/ui/status";
 import { Data, Facts, Tabs } from "@/components/ui/surface";
 import { ApprovalDialog } from "@/features/approvals/approval-dialog";
 import { ApprovalRow } from "@/features/approvals/approval-row";
+import { DoubtCard } from "@/features/approvals/doubt";
+import { useNow } from "@/hooks/use-now";
 import { useQueryState } from "@/hooks/use-query-state";
 import { activityOf } from "@/lib/activity";
 import { ApiError } from "@/lib/api/client";
-import { useApprovals, useRun, useSelf, useTrace, useWorkspace } from "@/lib/api/queries";
+import { useApprovals, useDoubts, useRun, useSelf, useTrace, useWorkspace } from "@/lib/api/queries";
 import type { Approval, Run } from "@/lib/api/schemas";
-import { isTaskOver, isTerminal, progressOf } from "@/lib/execution";
-import { actorLabel, agentLabel, formatCost, formatFull, formatNumber, modelName, plural, sentence } from "@/lib/format";
+import { isTaskOver, isTerminal, progressOf, waitedMs } from "@/lib/execution";
+import { actorLabel, agentLabel, formatCost, formatDuration, formatFull, formatNumber, modelName, plural, sentence } from "@/lib/format";
 
 export function Execution({ id }: { id: string }) {
   const query = useRun(id);
@@ -65,6 +67,7 @@ function Loaded({ run }: { run: Run }) {
   const task = run.tasks.find((t) => t.id === taskId);
   const progress = progressOf(run);
   const waiting = approvals.filter((a) => a.status === "pending");
+  const doubts = useDoubts(run.id);
 
   return (
     <Page
@@ -107,6 +110,13 @@ function Loaded({ run }: { run: Run }) {
             See the approvals
           </button>
         </p>
+      )}
+      {doubts.length > 0 && (
+        <section aria-label="Needs checking" className="mb-6 max-w-2xl space-y-2">
+          {doubts.map((doubt) => (
+            <DoubtCard key={doubt.id} doubt={doubt} />
+          ))}
+        </section>
       )}
       <Tabs
         label="About this execution"
@@ -238,6 +248,7 @@ function Tasks({ run, onPick }: { run: Run; onPick: (id: string) => void }) {
 
 function Record({ run }: { run: Run }) {
   const self = useSelf();
+  const waited = waitedMs(run, useNow(1_000));
   const models = [...new Set([...run.tasks.map((t) => t.model), run.review?.model].filter((m): m is string => Boolean(m)))];
   return (
     <div className="max-w-3xl space-y-8">
@@ -246,6 +257,7 @@ function Record({ run }: { run: Run }) {
           ["Id", <span key="i" className="font-mono text-xs">{run.id}</span>],
           ["Started", formatFull(run.created_at)],
           ["Ended", run.finished_at ? formatFull(run.finished_at) : "Still in progress"],
+          ...(waited > 0 ? [["Waited for a person", formatDuration(waited)] as [string, string]] : []),
           ["Started by", sentence(actorLabel(run.created_by, self))],
           ...(run.conversation_id
             ? [
@@ -263,6 +275,16 @@ function Record({ run }: { run: Run }) {
                   "Resumes",
                   <Link key="p" href={`/executions/${run.resumed_from}`} className="text-lime underline underline-offset-2">
                     The execution before it
+                  </Link>,
+                ] as [string, React.ReactNode],
+              ]
+            : []),
+          ...(run.resumed_by
+            ? [
+                [
+                  "Resumed by",
+                  <Link key="n" href={`/executions/${run.resumed_by}`} className="text-lime underline underline-offset-2">
+                    The execution after it
                   </Link>,
                 ] as [string, React.ReactNode],
               ]

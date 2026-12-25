@@ -50,7 +50,7 @@ export function AgentInspector({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {agent && !agent.system && (
+            {agent && !agent.system && agent.available && (
               <Button variant="ivory" size="sm" onClick={() => onDelegate(name)}>
                 Give it an objective
               </Button>

@@ -4,7 +4,7 @@ import { ArrowUpRight, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { usePendingApprovals, useWorkspace } from "@/lib/api/queries";
+import { useDoubts, usePendingApprovals, useWorkspace } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 import { useUi } from "@/stores/ui";
 import { Tooltip } from "../ui/tooltip";
@@ -17,7 +17,7 @@ export function Sidebar({ drawer = false, onNavigate }: { drawer?: boolean; onNa
   const roomy = useMediaQuery("(min-width: 1280px)", true);
   const collapsed = (useUi((s) => s.sidebarCollapsed) || !roomy) && !drawer;
   const toggle = useUi((s) => s.toggleSidebar);
-  const pending = usePendingApprovals().length;
+  const pending = usePendingApprovals().length + useDoubts().length;
   const version = useWorkspace().data?.version;
 
   return (

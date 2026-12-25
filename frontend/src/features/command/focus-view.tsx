@@ -9,7 +9,9 @@ import { RunResult } from "@/components/execution/result";
 import { TaskDetail } from "@/components/execution/task-detail";
 import { Composer } from "@/features/composer/composer";
 import { ApprovalCard } from "@/features/approvals/approval-card";
+import { DoubtCard } from "@/features/approvals/doubt";
 import { Status } from "@/components/ui/status";
+import { useDoubts } from "@/lib/api/queries";
 import type { Approval, Run } from "@/lib/api/schemas";
 import { isTerminal, isWaiting } from "@/lib/execution";
 import { agentLabel } from "@/lib/format";
@@ -29,6 +31,7 @@ export function FocusView({
 }) {
   const { run, approvals } = stage;
   const waiting = approvals.filter((a) => isWaiting(a));
+  const doubts = useDoubts(run?.id ?? "");
   return (
     <div className="mx-auto flex min-h-full max-w-3xl flex-col px-5 pb-12 pt-6 sm:px-8">
       <ModeSwitch className="self-end" />
@@ -51,10 +54,13 @@ export function FocusView({
             <TaskBar run={run} />
           </header>
 
-          {waiting.length > 0 && (
+          {waiting.length + doubts.length > 0 && (
             <section aria-label="Waiting for a decision" className="space-y-2">
               {waiting.map((approval) => (
                 <ApprovalCard key={approval.id} approval={approval} onReview={onReview} />
+              ))}
+              {doubts.map((doubt) => (
+                <DoubtCard key={doubt.id} doubt={doubt} />
               ))}
             </section>
           )}

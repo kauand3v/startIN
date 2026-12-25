@@ -6,10 +6,11 @@ import { Empty, FeatureOff, Loaded } from "@/components/ui/feedback";
 import { Segmented } from "@/components/ui/field";
 import { ApprovalDialog } from "@/features/approvals/approval-dialog";
 import { ApprovalRow } from "@/features/approvals/approval-row";
+import { DoubtCard } from "@/features/approvals/doubt";
 import { useNow } from "@/hooks/use-now";
 import { useQueryState } from "@/hooks/use-query-state";
 import { api } from "@/lib/api/client";
-import { keys, useApprovals, useCan, useWorkspace } from "@/lib/api/queries";
+import { keys, useApprovals, useCan, useDoubts, useWorkspace } from "@/lib/api/queries";
 import type { Approval } from "@/lib/api/schemas";
 import { isWaiting } from "@/lib/execution";
 import { toast } from "@/stores/toasts";
@@ -28,6 +29,7 @@ export function Approvals() {
   const { data: workspace } = useWorkspace();
   const canDecide = useCan("approvals:decide");
   const approvals = useApprovals();
+  const doubts = useDoubts();
   const now = useNow(5_000);
   const [filter, setFilter] = useState<Filter>("waiting");
   // The address names the request that is open, so a link to it can be sent.
@@ -67,6 +69,13 @@ export function Approvals() {
   ];
   return (
     <>
+      {doubts.length > 0 && (
+        <section aria-label="Needs checking" className="mb-6 max-w-2xl space-y-2">
+          {doubts.map((doubt) => (
+            <DoubtCard key={doubt.id} doubt={doubt} />
+          ))}
+        </section>
+      )}
       <div className="mb-3 max-w-full overflow-x-auto">
         <Segmented label="Show" value={filter} onChange={setFilter} options={options} />
       </div>

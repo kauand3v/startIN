@@ -38,7 +38,12 @@ export function activityOf(run: Run, trace: Trace | undefined, approvals: Approv
       detail: run.resumed_from ? "Finished tasks are kept" : null,
     }),
   ];
-  for (const span of spans) items.push(...fromSpan(run, span, taskOf(span, byId)));
+  const started = new Set<string>();
+  for (const span of spans) {
+    const task = taskOf(span, byId);
+    items.push(...fromSpan(run, span, task, span.name === "task" && started.has(task?.id ?? "")));
+    if (span.name === "task" && task) started.add(task.id);
+  }
   for (const approval of approvals) {
     if (approval.run_id === run.id) items.push(...fromApproval(approval));
   }
@@ -69,7 +74,8 @@ function taskOf(span: Span, byId: Map<string, Span>): { id: string; agent: strin
   return null;
 }
 
-function fromSpan(run: Run, span: Span, task: { id: string; agent: string } | null): Activity[] {
+/** `again`: the task was started before, in this run, and goes on after a person decided or checked something. */
+function fromSpan(run: Run, span: Span, task: { id: string; agent: string } | null, again: boolean): Activity[] {
   const { span_id: id, attributes: a, error, started_at, finished_at } = span;
   const over = finished_at !== null;
   const failed = span.status === "error";
@@ -95,12 +101,13 @@ function fromSpan(run: Run, span: Span, task: { id: string; agent: string } | nu
         : [entry({ id, at: started_at, who: "system", title: "Reading the images", live: true })];
     case "task": {
       const agent = task?.agent ?? "system";
-      const instruction = run.tasks.find((t) => t.id === task?.id)?.instruction ?? null;
+      const record = run.tasks.find((t) => t.id === task?.id);
       const items = [
-        entry({ ...base, id: `${id}:start`, at: started_at, who: agent, title: "Started a task", detail: instruction, live: !over }),
+        entry({ ...base, id: `${id}:start`, at: started_at, who: agent, title: again ? "Went on with a task" : "Started a task", detail: record?.instruction ?? null, live: !over }),
       ];
-      if (over) {
-        const attempts = num(a.attempts) ?? 1;
+      // One that stopped for a person did not finish: what it asked for is listed instead.
+      if (over && a.status !== "waiting") {
+        const attempts = (record?.retry_errors.length ?? 0) + 1;
         items.push(
           failed
             ? entry({ ...base, id: `${id}:end`, at: finished_at, who: agent, title: "Task failed", detail: error, tone: "bad" })
@@ -121,7 +128,9 @@ function fromSpan(run: Run, span: Span, task: { id: string; agent: string } | nu
       const tool = str(a.tool) ?? "a tool";
       const status = str(a.status);
       const who = task?.agent ?? "system";
+      if (a.replayed === true) return []; // Its answer was read from the record. The call itself is listed where it was made.
       if (!over) return [entry({ ...base, id, at: started_at, who, title: `Using ${tool}`, live: true })];
+      if (status === "unknown") return [entry({ ...base, id, at: finished_at, who, title: `Nobody knows whether ${tool} acted`, detail: error, tone: "bad" })];
       if (status === "pending_approval") {
         return [entry({ ...base, id, at: finished_at, who, title: `Asked to use ${tool}`, detail: "Waiting for a person", tone: "wait", approvalId: str(a.approval_id) })];
       }
@@ -185,7 +194,9 @@ function fromApproval(approval: Approval): Activity[] {
   if (approval.finished_at && approval.status === "executed") {
     items.push(entry({ ...base, id: `${approval.id}:ran`, at: approval.finished_at, who: approval.agent ?? "system", title: `${approval.tool} ran`, tone: "good" }));
   }
-  if (approval.finished_at && approval.status === "failed") {
+  if (approval.finished_at && approval.outcome_unknown) {
+    items.push(entry({ ...base, id: `${approval.id}:ran`, at: approval.finished_at, who: approval.agent ?? "system", title: `Nobody knows whether ${approval.tool} acted`, detail: "It needs checking", tone: "bad" }));
+  } else if (approval.finished_at && approval.status === "failed") {
     items.push(entry({ ...base, id: `${approval.id}:ran`, at: approval.finished_at, who: approval.agent ?? "system", title: `${approval.tool} failed`, detail: approval.error, tone: "bad" }));
   }
   if (approval.status === "expired" && approval.expires_at) {

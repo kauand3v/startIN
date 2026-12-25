@@ -11,9 +11,10 @@ import { Empty, ErrorNote, SkeletonRows } from "@/components/ui/feedback";
 import { Status, StatusMark } from "@/components/ui/status";
 import { Facts } from "@/components/ui/surface";
 import { ApprovalCard } from "@/features/approvals/approval-card";
+import { DoubtCard } from "@/features/approvals/doubt";
 import { useNow } from "@/hooks/use-now";
 import type { Activity } from "@/lib/activity";
-import { useApprovals, usePendingApprovals, useRuns } from "@/lib/api/queries";
+import { useApprovals, useDoubts, usePendingApprovals, useRuns } from "@/lib/api/queries";
 import type { Approval } from "@/lib/api/schemas";
 import { isTerminal } from "@/lib/execution";
 import { formatCost, formatNumber, plural } from "@/lib/format";
@@ -30,6 +31,8 @@ type Props = {
 export function ActivityPanel({ stage, onPick, onReview }: Props) {
   const { run } = stage;
   const pending = usePendingApprovals();
+  const doubts = useDoubts();
+  const waiting = pending.length + doubts.length;
   const approvals = useApprovals();
   return (
     <div className="flex h-full flex-col">
@@ -43,19 +46,22 @@ export function ActivityPanel({ stage, onPick, onReview }: Props) {
       </Part>
 
       <Part
-        title={`Pending approvals${pending.length > 0 ? ` (${pending.length})` : ""}`}
-        mark={pending.length > 0 ? "warning" : undefined}
+        title={`Pending approvals${waiting > 0 ? ` (${waiting})` : ""}`}
+        mark={waiting > 0 ? "warning" : undefined}
         href="/governance"
         className="max-h-[38%] shrink-0"
       >
         {approvals.error && !approvals.data ? (
           <p className="text-sm text-danger">{approvals.error.message}</p>
-        ) : pending.length === 0 ? (
+        ) : waiting === 0 ? (
           <p className="text-sm text-ivory-mute">Nothing is waiting for a decision.</p>
         ) : (
           <div className="space-y-2">
             {pending.map((approval) => (
               <ApprovalCard key={approval.id} approval={approval} onReview={onReview} />
+            ))}
+            {doubts.map((doubt) => (
+              <DoubtCard key={doubt.id} doubt={doubt} />
             ))}
           </div>
         )}
@@ -89,7 +95,8 @@ function breakdown({ progress }: StageData): string {
   const parts = [
     [progress.succeeded, "done"],
     [progress.running, "running"],
-    [progress.waiting, "queued"],
+    [progress.waiting, "waiting for a person"],
+    [progress.queued, "queued"],
     [progress.failed, "failed"],
     [progress.skipped, "skipped"],
   ] as const;

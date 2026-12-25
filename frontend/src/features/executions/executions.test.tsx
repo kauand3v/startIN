@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { approval, heldTask, run, span, summary, task, workspace } from "@/test/fixtures";
+import { approval, doubt, run, span, summary, task, waitingRun, workspace } from "@/test/fixtures";
 import { goTo, router } from "@/test/navigation";
 import { problem, server, show } from "@/test/render";
+import { useToasts } from "@/stores/toasts";
 import { Execution } from "./execution";
 import { Executions } from "./executions";
 
@@ -93,12 +94,67 @@ describe("one execution", () => {
   });
 
   it("says that a tool call waits, and opens the request", async () => {
-    server({ details: [run({ tasks: [heldTask()] })], approvals: [approval()] });
+    server({ details: [waitingRun()], approvals: [approval()] });
     const { user } = show(<Execution id="run-1" />);
     await user.click(await screen.findByRole("button", { name: "See the approvals" }));
     expect(screen.getByRole("tab", { name: /Approvals/ })).toHaveAttribute("aria-selected", "true");
     await user.click(await screen.findByRole("button", { name: /crm.add_note/ }));
     expect(await screen.findByRole("dialog", { name: /asks to use crm.add_note/ })).toBeVisible();
+  });
+});
+
+describe("an action in doubt", () => {
+  const RESOLVE = "POST /api/backend/operations/op-1/resolve";
+  const card = () => screen.findByRole("article", { name: "crm.add_note, needs checking" });
+
+  it("is shown on its execution, and settled by a person who looked", async () => {
+    const backend = server({ details: [waitingRun("review")], routes: { "GET /api/backend/operations": [doubt(), doubt({ id: "op-2", run_id: "another" })] } });
+    const { user } = show(<Execution id="run-1" />);
+    await user.click(within(await card()).getByRole("button", { name: "Say what happened" }));
+    expect(backend.to("GET /api/backend/operations")[0]!.search.get("status")).toBe("needs_review");
+    const dialog = await screen.findByRole("dialog", { name: "Did crm.add_note happen?" });
+    expect(dialog).toHaveTextContent("c42");
+    expect(dialog).toHaveTextContent("the action may or may not have happened");
+    expect(dialog).toHaveTextContent("Nothing is sent again");
+    backend.set(RESOLVE, () => {
+      backend.set("GET /api/backend/operations", []);
+      return doubt({ status: "failed_no_effect", resolution: "not_done" });
+    });
+    await user.click(within(dialog).getByRole("button", { name: "It did not happen" }));
+    // The list drops the action, and the form with it. What was recorded is still said.
+    await waitFor(() => expect(useToasts.getState().toasts).toEqual([expect.objectContaining({ tone: "good", title: "Recorded that crm.add_note did not happen" })]));
+    expect(backend.to(RESOLVE).map((c) => c.body)).toEqual([{ outcome: "not_done" }]);
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+  });
+
+  it("is not settled until the backend says so", async () => {
+    const backend = server({ details: [waitingRun("review")], routes: { "GET /api/backend/operations": [doubt()], [RESOLVE]: problem(502, "The startIN backend cannot be reached.") } });
+    const { user } = show(<Execution id="run-1" />);
+    await user.click(within(await card()).getByRole("button", { name: "Say what happened" }));
+    await user.click(await screen.findByRole("button", { name: "It happened" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("cannot be reached");
+    expect(useToasts.getState().toasts).toEqual([]);
+    expect(backend.to(RESOLVE)).toHaveLength(1);
+  });
+
+  it("tells a person who was not the first", async () => {
+    const backend = server({ details: [waitingRun("review")], routes: { "GET /api/backend/operations": [doubt()] } });
+    backend.set(RESOLVE, () => {
+      backend.set("GET /api/backend/operations", []);
+      return problem(409, "operation is succeeded: nothing to resolve");
+    });
+    const { user } = show(<Execution id="run-1" />);
+    await user.click(within(await card()).getByRole("button", { name: "Say what happened" }));
+    await user.click(await screen.findByRole("button", { name: "It happened" }));
+    await waitFor(() => expect(useToasts.getState().toasts).toEqual([expect.objectContaining({ tone: "bad", title: "Somebody may have settled it first" })]));
+  });
+
+  it("can be read, and not settled, by other roles", async () => {
+    server({ workspace: workspace({ role: "member" }), details: [waitingRun("review")], routes: { "GET /api/backend/operations": [doubt()] } });
+    const { user } = show(<Execution id="run-1" />);
+    await user.click(within(await card()).getByRole("button", { name: "See the action" }));
+    expect(await screen.findByText(/It takes an approver or an admin/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "It happened" })).toBeNull();
   });
 });
 
@@ -129,7 +185,7 @@ describe("what can be done with an execution", () => {
     expect(await within(dialog).findByText("The run is already completed.")).toBeVisible();
   });
 
-  it("resumes as a new execution, and warns about tools that would run again", async () => {
+  it("resumes as a new execution, and says that nothing is done twice", async () => {
     const failed = run({
       status: "failed", output: null, review: null, error: "x",
       tasks: [task({ id: "t1" }), task({ id: "t2", status: "failed", tool_calls: [{ id: "c", tool: "crm.add_note", status: "executed" }] })],
@@ -138,28 +194,25 @@ describe("what can be done with an execution", () => {
     const { user } = show(<Execution id="run-1" />);
     await user.click(await screen.findByRole("button", { name: "Resume" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Resume this execution?" });
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("crm.add_note, by Analyst");
-    await user.click(within(dialog).getByRole("button", { name: "Resume anyway" }));
+    expect(dialog).toHaveTextContent("1 finished task is kept. What a tool already did is not done again");
+    backend.set("GET /api/backend/runs/run-1", run({ ...failed, resumed_by: "run-2" }));
+    await user.click(within(dialog).getByRole("button", { name: "Resume" }));
     await waitFor(() => expect(router.push).toHaveBeenCalledWith("/executions/run-2"));
     expect(backend.to(RESUME)).toHaveLength(1);
+    // It is resumed only once: the button goes, and its record names the one that took over.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Resume" })).toBeNull());
+    await user.click(screen.getByRole("tab", { name: "Record" }));
+    expect(screen.getByRole("link", { name: "The execution after it" })).toHaveAttribute("href", "/executions/run-2");
   });
 
-  it("warns before resuming when a held call was approved since, and when nobody knows whether it resumed", async () => {
-    const failed = run({
-      status: "cancelled", output: null, review: null,
-      tasks: [task({ id: "t1", status: "failed", tool_calls: [{ id: "c", tool: "crm.add_note", status: "pending_approval", approval_id: "ap-9" }] })],
-    });
-    server({
-      details: [failed],
-      approvals: [approval({ id: "ap-9", status: "executed" })],
-      routes: { [RESUME]: problem(504, "The startIN backend did not answer in time.", "backend_timeout") },
-    });
+  it("says that it may have resumed when no answer came", async () => {
+    const failed = run({ status: "cancelled", output: null, review: null });
+    server({ details: [failed], routes: { [RESUME]: problem(504, "The startIN backend did not answer in time.", "backend_timeout") } });
     const { user } = show(<Execution id="run-1" />);
     await user.click(await screen.findByRole("button", { name: "Resume" }));
     const dialog = await screen.findByRole("alertdialog", { name: "Resume this execution?" });
-    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("crm.add_note, by Analyst: it ran"));
-    await user.click(within(dialog).getByRole("button", { name: "Resume anyway" }));
-    expect(await within(dialog).findByText(/The new execution may have started anyway/)).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: "Resume" }));
+    expect(await within(dialog).findByText(/may have started anyway. It is safe to try again/)).toBeVisible();
   });
 
   it.each([

@@ -9,13 +9,14 @@ describe("isAllowed", () => {
   it.each([
     ["GET", "workspace"], ["GET", "runs"], ["POST", "runs"], ["GET", "runs/abc-1"], ["GET", "runs/abc-1/trace"],
     ["POST", "runs/abc-1/cancel"], ["POST", "approvals/a1/approve"], ["POST", "approvals/a1/reject"],
+    ["GET", "operations"], ["POST", "operations/o1/resolve"], ["GET", "agents"], ["POST", "agents/analyst/suspend"],
     ["DELETE", "knowledge/documents/d1"], ["GET", "attachments/i1/content"],
   ])("offers %s %s", (method, path) => expect(isAllowed(method, path)).toBe(true));
 
   it.each([
     ["GET", "metrics"], ["GET", "admin/keys"], ["DELETE", "runs/abc"], ["PUT", "runs"], ["POST", "workspace"],
     ["GET", "../metrics"], ["GET", "runs/../../metrics"], ["GET", "runs/.."], ["GET", "runs/a/b/c"], ["GET", "runs/a?b"],
-    ["GET", "runs/a%2Ftrace"], ["GET", "workspace\n"], ["GET", ""], ["POST", "approvals/a1/revoke"],
+    ["GET", "runs/a%2Ftrace"], ["GET", "workspace\n"], ["GET", ""], ["POST", "approvals/a1/revoke"], ["POST", "operations"], ["DELETE", "operations/o1"],
   ])("does not offer %s %s", (method, path) => expect(isAllowed(method, path)).toBe(false));
 });
 
