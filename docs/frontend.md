@@ -66,7 +66,7 @@ sequenceDiagram
 
 - The browser never calls the backend. The Next.js server forwards a fixed list of routes and refuses the rest.
 - A change needs the same origin and a header that another site cannot send.
-- **Changes are never repeated automatically.** A double click sends one objective. When no answer comes back, nobody knows whether the execution started: the page says so and asks you to look before you send it again. The backend cannot recognise a repeated objective yet, so sending it again starts another execution.
+- **Changes are never repeated automatically.** A double click sends one objective. When no answer comes back, nobody knows whether the execution started: the page says so and asks you to look before you send it again. Sending the same draft again is safe: it carries the same [`Idempotency-Key`](api-reference.md#start-a-run), and the backend answers with the first execution. Without `MEMORY_ENABLED` that holds until the backend restarts.
 - **Nothing is made up.** What the backend cannot tell is shown as unavailable.
 
 Every route behind every screen is in [STARTIN_API_MAPPING.md](../STARTIN_API_MAPPING.md).
@@ -89,7 +89,6 @@ Set `API_URL` when the backend is not on `http://localhost:8000`. Node.js 20.19+
 
 - **No event stream.** An execution in progress is read every second, and the list of executions every 2.5 to 10 seconds.
 - **The 100 latest executions.** The history and the numbers of each agent go no further back.
-- **An approval does not continue the execution**, as [everywhere in startIN](governance.md#approvals-and-the-run). The outcome is on the approval.
 - Providers, tools and keys are shown and not changed here. The backend reads them when it starts.
 - No choice of model for one execution, no editing of a plan, no time estimate and no use of processor or memory: the backend has no route for them.
 - No voice input. In English only.

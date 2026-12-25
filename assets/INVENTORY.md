@@ -13,6 +13,11 @@ Everything below was captured on **2026-12-24** from startIN **0.1.0**:
   [#29](https://github.com/kauand3v/startIN/pull/29), as in its first commit
   `32caa4c`.
 
+That is before executions could wait for a person
+([#30](https://github.com/kauand3v/startIN/pull/30)). So no image shows an
+execution in the state *waiting*, and in the recordings an execution ends while
+its approval is still open.
+
 When a screen changes, capture its images again.
 
 ## Screenshots

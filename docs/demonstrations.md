@@ -95,7 +95,7 @@ The agents worked for 13 min 18 s. That part is played 57 times faster.
 - **What it shows:** the creative agent asked to publish an announcement. The action was held. A person reads exactly what the tool would receive, approves it, and only then it runs.
 - **Feature:** approvals.
 - **Reproduce:** wait until an agent asks for an action that changes something, then press **Review and decide**.
-- **Limit:** on this version an approval does not wake the execution. It had already ended with the action pending, so its text does not mention the outcome. The outcome is on the approval.
+- **Limit:** this was recorded before executions could wait. The one in the recording had already ended with the action pending. Today it would be waiting, and go on by itself [after the decision](governance.md#approvals-and-the-run).
 - **Needs:** a key with the approver or admin role, `TOOLS_ENABLED=true` and a connector with a write operation. Routes: `GET /api/v1/approvals`, `POST /api/v1/approvals/{id}/approve`.
 
 ## 06 Governance workflow
