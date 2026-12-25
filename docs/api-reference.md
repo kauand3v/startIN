@@ -8,6 +8,8 @@ The REST API of the startIN backend, version `0.1.0`. The running backend also p
 - [Endpoints](#endpoints)
 - [Runs](#runs)
 - [Approvals and tools](#approvals-and-tools)
+- [Operations](#operations)
+- [Agents](#agents)
 - [Conversations](#conversations)
 - [Knowledge](#knowledge)
 - [Audit and usage](#audit-and-usage)
@@ -48,10 +50,10 @@ Everything is off by default, and a route that is off answers `404`.
 | Setting | Adds |
 |---|---|
 | always | `/health`, `/ready`, `/docs`, `/openapi.json` |
-| `RUNS_API_ENABLED` | `/api/v1/runs`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
+| `RUNS_API_ENABLED` | `/api/v1/runs`, `/api/v1/agents`, `/api/v1/audit`, `/api/v1/usage`, `/api/v1/integrations/slack/*` |
 | `MEMORY_ENABLED` | `/api/v1/conversations` |
 | `KNOWLEDGE_ENABLED` | `/api/v1/knowledge/*` |
-| `TOOLS_ENABLED` | `/api/v1/tools`, `/api/v1/approvals` |
+| `TOOLS_ENABLED` | `/api/v1/tools`, `/api/v1/approvals`, `/api/v1/operations` |
 | `METRICS_ENABLED` | `/metrics` |
 | `VOICE_ENABLED` | `/api/v1/audio/*` |
 | `ATTACHMENTS_ENABLED` | `/api/v1/attachments` |
@@ -61,24 +63,32 @@ Flags depend on each other. See [Configuration](configuration.md#feature-switche
 
 ## Endpoints
 
-40 operations on 31 paths.
+48 operations on 39 paths.
 
 | Method | Path | Permission | Purpose |
 |---|---|---|---|
 | `GET` | `/health` | none | The process is up |
 | `GET` | `/ready` | none | It can take traffic |
 | `GET` | `/metrics` | `METRICS_TOKEN` | Prometheus metrics |
-| `POST` | `/api/v1/runs` | `runs:write` | Start a run. `202` |
+| `POST` | `/api/v1/runs` | `runs:write` | Start a run. `202`. Accepts [`Idempotency-Key`](#start-a-run) |
 | `GET` | `/api/v1/runs` | `runs:read` | Recent runs. `limit` 1 to 100, default 20 |
 | `GET` | `/api/v1/runs/{run_id}` | `runs:read` | One run, complete |
 | `GET` | `/api/v1/runs/{run_id}/trace` | `runs:read` | Its timeline |
-| `POST` | `/api/v1/runs/{run_id}/cancel` | `runs:write` | Stop it |
+| `POST` | `/api/v1/runs/{run_id}/cancel` | `runs:write` | Stop it, working or waiting |
 | `POST` | `/api/v1/runs/{run_id}/resume` | `runs:write` | Continue a failed or cancelled run as a new one. `202` |
 | `GET` | `/api/v1/tools` | `tools:read` | Tools, schemas, approval rules and the agents that hold them |
 | `GET` | `/api/v1/approvals` | `tools:read` | Approval requests. `status`, `run_id`, `limit` 1 to 200, default 50 |
 | `GET` | `/api/v1/approvals/{approval_id}` | `tools:read` | One request |
-| `POST` | `/api/v1/approvals/{approval_id}/approve` | `approvals:decide` | Approve and execute |
-| `POST` | `/api/v1/approvals/{approval_id}/reject` | `approvals:decide` | Reject, with an optional `reason` |
+| `POST` | `/api/v1/approvals/{approval_id}/approve` | `approvals:decide` | Approve and execute. The run goes on |
+| `POST` | `/api/v1/approvals/{approval_id}/reject` | `approvals:decide` | Reject, with an optional `reason`. The run goes on |
+| `POST` | `/api/v1/approvals/{approval_id}/revoke` | `approvals:decide` | Withdraw a pending request, with an optional `reason` |
+| `GET` | `/api/v1/operations` | `tools:read` | Actions sent or to be sent. `status`, `run_id`, `limit` 1 to 200, default 50 |
+| `GET` | `/api/v1/operations/{operation_id}` | `tools:read` | One, with every change of its state |
+| `POST` | `/api/v1/operations/{operation_id}/resolve` | `approvals:decide` | Say whether an action in doubt happened |
+| `GET` | `/api/v1/agents` | `agents:read` | The tenant's agents: registration, status and tools |
+| `GET` | `/api/v1/agents/{name}` | `agents:read` | One agent |
+| `POST` | `/api/v1/agents/{name}/suspend` | `agents:manage` | Stop it for the tenant, with a `reason` |
+| `POST` | `/api/v1/agents/{name}/reinstate` | `agents:manage` | Lift that suspension |
 | `POST` | `/api/v1/conversations` | `conversations:write` | Create. `201` |
 | `GET` | `/api/v1/conversations` | `conversations:read` | List. `limit` 1 to 200, default 50 |
 | `GET` | `/api/v1/conversations/{conversation_id}` | `conversations:read` | With its messages. `limit` 1 to 1000, default 100 |
@@ -89,7 +99,7 @@ Flags depend on each other. See [Configuration](configuration.md#feature-switche
 | `DELETE` | `/api/v1/knowledge/documents/{document_id}` | `documents:write` | Delete it and its vectors. `204` |
 | `POST` | `/api/v1/knowledge/search` | `documents:read` | Find passages |
 | `GET` | `/api/v1/audit` | `audit:read` | Audit events. `action`, `since`, `limit` 1 to 500, default 100 |
-| `GET` | `/api/v1/usage` | `usage:read` | Tokens and cost. `group_by` `model`, `day` or `run`; `since`, `until` |
+| `GET` | `/api/v1/usage` | `usage:read` | Tokens and cost. `group_by` `model`, `day`, `run` or `agent`; `since`, `until` |
 | `GET` | `/api/v1/audio/notice` | `runs:read` | Audio processing notice |
 | `POST` | `/api/v1/audio/consent` | `runs:write` | Accept it |
 | `DELETE` | `/api/v1/audio/consent` | `runs:write` | Withdraw. `204` |
@@ -127,37 +137,65 @@ curl -X POST localhost:8000/api/v1/runs \
 
 The answer is `202` with the run at `status: "planning"`.
 
+**Sending it again safely.** With an `Idempotency-Key` header of 1 to 255 characters, the same request from the same key answers with the first run, as it is now, and `Idempotent-Replayed: true`. No second run starts. The same key with another request answers `422`. Without `MEMORY_ENABLED` this holds until the backend restarts.
+
 ### Read a run
 
-`GET /api/v1/runs/{run_id}` until `status` is `completed`, `failed` or `cancelled`. This run asked for a write, so the action is waiting for a person:
+`GET /api/v1/runs/{run_id}` until `status` is `completed`, `failed` or `cancelled`. This run asked for a write, so it waits for a person:
 
 ```json
 {
-  "id": "007753688c35…",
+  "id": "6300e5b73b2c…",
   "objective": "Add a note to contact c42: call back on Monday",
   "tenant_id": "acme",
   "conversation_id": null,
-  "created_by": "key:7555dc0c35ed",
+  "created_by": "key:c4e2286ec029",
+  "requested_by": ["key:c4e2286ec029"],
   "resumed_from": null,
+  "origin_run_id": null,
+  "resumed_by": null,
   "attachments": [],
   "conversation_has_image_history": false,
-  "status": "completed",
-  "plan": {"tasks": [{"id": "t1", "agent": "analyst", "instruction": "…", "depends_on": []}]},
+  "status": "waiting",
+  "waiting_for": [
+    {
+      "task_id": "t1",
+      "tool": "crm.add_note",
+      "operation_id": "b6068c84ea0e…",
+      "approval_id": "d702953f2613…",
+      "reason": "approval"
+    }
+  ],
+  "waiting_since": "2026-12-24T12:22:46.987282Z",
+  "waited_seconds": 0.0,
+  "active_seconds": 0.016,
+  "plan": {
+    "tasks": [
+      {
+        "id": "t1",
+        "agent": "analyst",
+        "instruction": "…",
+        "depends_on": []
+      }
+    ]
+  },
   "tasks": [
     {
       "id": "t1",
       "agent": "analyst",
+      "agent_version": null,
+      "agent_revision": null,
       "instruction": "…",
       "depends_on": [],
-      "status": "succeeded",
-      "output": "The note for contact c42 is waiting for approval.",
+      "status": "waiting",
+      "output": null,
       "error": null,
-      "model": "ollama/fake-llm",
-      "usage": {"prompt_tokens": 200, "completion_tokens": 40},
+      "model": null,
+      "usage": {"prompt_tokens": 100, "completion_tokens": 20},
       "citations": [],
       "tool_calls": [
         {
-          "id": "b581f11863a5…",
+          "id": "35bac7379cb3…",
           "tool": "crm.add_note",
           "arguments": {"contact_id": "c42", "text": "Call back on Monday"},
           "arguments_withheld": false,
@@ -165,39 +203,54 @@ The answer is `202` with the run at `status: "planning"`.
           "result": null,
           "result_withheld": false,
           "error": null,
-          "approval_id": "428f81cfd0e0…",
-          "started_at": "2026-12-23T14:34:02.921166Z",
-          "finished_at": "2026-12-23T14:34:02.921148Z"
+          "denied_by": null,
+          "approval_id": "d702953f2613…",
+          "operation_id": "b6068c84ea0e…",
+          "reused": false,
+          "started_at": "2026-12-24T12:22:46.986274Z",
+          "finished_at": "2026-12-24T12:22:46.986252Z"
         }
       ],
       "attempts": 1,
       "retry_errors": [],
       "reused": false,
-      "started_at": "2026-12-23T14:34:02.912901Z",
-      "finished_at": "2026-12-23T14:34:02.926637Z",
-      "latency_ms": 13.736
+      "started_at": "2026-12-24T12:22:46.979528Z",
+      "finished_at": null,
+      "waiting_since": "2026-12-24T12:22:46.986802Z",
+      "waited_seconds": 0.0,
+      "latency_ms": null
     }
   ],
-  "output": "The note for contact c42 is waiting for approval.",
+  "output": null,
   "error": null,
-  "review": {
-    "verdict": {"approved": true, "summary": "complete", "issues": []},
-    "model": "ollama/fake-llm",
-    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
-    "image_content_checked": null
-  },
+  "review": null,
   "guardian_findings": [],
   "planning_usage": {"prompt_tokens": 100, "completion_tokens": 20},
-  "review_usage": {"prompt_tokens": 100, "completion_tokens": 20},
-  "usage": {"prompt_tokens": 400, "completion_tokens": 80},
-  "cost": {"currency": "USD", "amount": 0.00056, "priced_calls": 4, "unpriced_calls": 0},
+  "review_usage": {"prompt_tokens": 0, "completion_tokens": 0},
+  "usage": {"prompt_tokens": 200, "completion_tokens": 40},
+  "cost": {"currency": "USD", "amount": 0.00028, "priced_calls": 2, "unpriced_calls": 0},
   "citations": [],
-  "approval_requests": ["428f81cfd0e0…"],
-  "created_at": "2026-12-23T14:34:02.894787Z",
-  "finished_at": "2026-12-23T14:34:02.932112Z",
-  "trace_id": "2af5115cf651…"
+  "approval_requests": ["d702953f2613…"],
+  "created_at": "2026-12-24T12:22:46.969812Z",
+  "finished_at": null,
+  "trace_id": "e4069d0d8c6e…"
 }
 ```
+
+After the approval the same run goes on. `GET` then answers with `status: "completed"`, an empty `waiting_for`, the call as `executed` with its result, and the output:
+
+```json
+{"status": "completed", "output": "The note for contact c42 was added.", "waited_seconds": 0.116, "approval_requests": []}
+```
+
+| Field | |
+|---|---|
+| `waiting_for[].reason` | `approval`: decide in `/approvals`. `review`: say what happened in `/operations` |
+| `waited_seconds`, `active_seconds` | Time spent waiting for a person, and working. Only the second counts against the time limit |
+| `tasks[].attempts` | Times the agent was run: more than 1 after a retry, and after a wait |
+| `tasks[].agent_version`, `agent_revision` | Which definition of the agent did the work, with an [agent registry](agent-governance.md#what-is-recorded) |
+| `tool_calls[].operation_id` | The [operation](#operations) of a call that can write or that a person had to approve |
+| `tool_calls[].denied_by` | The [code](agent-governance.md#what-is-checked-and-when) when the agent's policy refused the call |
 
 **A run that fails is a `200`** with `status: "failed"` and an `error`. Statuses are explained in [Orchestration](orchestration.md#status-of-runs-and-tasks).
 
@@ -226,7 +279,7 @@ The list, `GET /api/v1/runs`, returns summaries: `id`, `status`, `objective`, `c
 
 ### Cancel and resume
 
-Neither takes a body. `cancel` returns the run. `resume` returns a new run with `resumed_from`. Read [what resume repeats](execution-engine.md#resume) before you use it on a run that called tools.
+Neither takes a body. `cancel` returns the run, and revokes the approvals it asked for. `resume` returns a new run with `resumed_from`. It does not repeat an action that was done, and one in doubt makes the new run wait for a person. A run can be resumed once: `409` otherwise. See [Resume](execution-engine.md#resume).
 
 ## Approvals and tools
 
@@ -253,23 +306,29 @@ Neither takes a body. `cancel` returns the run. `resume` returns a new run with 
 
 ```json
 {
-  "id": "428f81cfd0e0…",
+  "id": "d702953f2613…",
   "tool": "crm.add_note",
   "access": "write",
   "arguments": {"contact_id": "c42", "text": "Call back on Monday"},
   "agent": "analyst",
+  "agent_version": null,
+  "agent_revision": null,
   "tenant_id": "acme",
-  "run_id": "007753688c35…",
+  "run_id": "6300e5b73b2c…",
   "task_id": "t1",
+  "operation_id": "b6068c84ea0e…",
+  "requested_by": ["key:c4e2286ec029"],
+  "tool_revision": "227a69cf0010…",
   "status": "executed",
-  "created_at": "2026-12-23T14:34:02.920899Z",
-  "expires_at": "2026-12-24T14:34:02.920899Z",
-  "decided_at": "2026-12-23T14:34:03.063420Z",
-  "decided_by": "key:2e3e7ffc01c2",
+  "created_at": "2026-12-24T12:22:46.985679Z",
+  "expires_at": "2026-12-25T12:22:46.985679Z",
+  "decided_at": "2026-12-24T12:22:47.096185Z",
+  "decided_by": "key:f9cca938cf81",
   "reason": null,
   "result": "{\"status\": 201, \"body\": {\"id\": \"note-1\"}}",
   "error": null,
-  "finished_at": "2026-12-23T14:34:03.069393Z",
+  "outcome_unknown": false,
+  "finished_at": "2026-12-24T12:22:47.102798Z",
   "notification": null,
   "run_has_images": false,
   "conversation_has_image_history": false,
@@ -277,9 +336,122 @@ Neither takes a body. `cancel` returns the run. `resume` returns a new run with 
 }
 ```
 
-`status` is `pending`, `approved`, `rejected`, `expired`, `executed` or `failed`. **Approving can answer `200` with `status: "failed"`**: the decision was accepted and the tool did not succeed. `result` is text, and for a connector it is JSON in a string.
+`status` is `pending`, `approved`, `rejected`, `expired`, `revoked`, `executed` or `failed`. **Approving can answer `200` with `status: "failed"`**: the decision was accepted, and the tool did not succeed or a check no longer allowed the call. With `outcome_unknown: true` the call was sent and nobody can tell whether it happened. Its [operation](#operations) then waits for a person. `result` is text, and for a connector it is JSON in a string.
 
-`reject` accepts `{"reason": "…"}` or no body.
+`reject` and `revoke` accept `{"reason": "…"}` or no body. A request that is no longer pending answers `409`. With `TOOL_APPROVAL_SECOND_PERSON=true`, whoever is in `requested_by` cannot approve (`403`).
+
+## Operations
+
+One record for each action: a call that can write, or that a person had to approve. It is written before the call is sent. `GET /api/v1/operations/{operation_id}`, for the note above:
+
+```json
+{
+  "id": "b6068c84ea0e…",
+  "key": "6300e5b73b2c…/t1/0",
+  "tool": "crm.add_note",
+  "access": "write",
+  "tool_revision": "227a69cf0010…",
+  "arguments": {"contact_id": "c42", "text": "Call back on Monday"},
+  "fingerprint": "8d7bfafa59ba…",
+  "agent": "analyst",
+  "agent_revision": null,
+  "tenant_id": "acme",
+  "run_id": "6300e5b73b2c…",
+  "origin_run_id": "6300e5b73b2c…",
+  "task_id": "t1",
+  "status": "completed",
+  "attempts": 1,
+  "approval_id": "d702953f2613…",
+  "record": {
+    "id": "94ad21da1b2d…",
+    "tool": "crm.add_note",
+    "arguments": {"contact_id": "c42", "text": "Call back on Monday"},
+    "arguments_withheld": false,
+    "status": "executed",
+    "result": "{\"status\": 201, \"body\": {\"id\": \"note-1\"}}",
+    "result_withheld": false,
+    "error": null,
+    "denied_by": null,
+    "approval_id": "d702953f2613…",
+    "operation_id": "b6068c84ea0e…",
+    "reused": false,
+    "started_at": "2026-12-24T12:22:47.097204Z",
+    "finished_at": "2026-12-24T12:22:47.101512Z"
+  },
+  "cancelled_because": null,
+  "created_at": "2026-12-24T12:22:46.985833Z",
+  "started_at": "2026-12-24T12:22:47.097204Z",
+  "finished_at": "2026-12-24T12:22:47.101571Z",
+  "resolved_by": null,
+  "resolution": null,
+  "note": null,
+  "events": [
+    {
+      "at": "2026-12-24T12:22:46.985941Z",
+      "from_status": null,
+      "to_status": "not_started",
+      "attempt": 0,
+      "actor": "agent:analyst",
+      "note": null
+    },
+    {
+      "at": "2026-12-24T12:22:47.097363Z",
+      "from_status": "not_started",
+      "to_status": "in_progress",
+      "attempt": 1,
+      "actor": "agent:analyst",
+      "note": null
+    },
+    {
+      "at": "2026-12-24T12:22:47.101756Z",
+      "from_status": "in_progress",
+      "to_status": "completed",
+      "attempt": 1,
+      "actor": "agent:analyst",
+      "note": null
+    }
+  ]
+}
+```
+
+`status` is `not_started`, `in_progress`, `completed`, `failed_no_effect`, `unknown`, `needs_review` or `cancelled`. The list leaves `events` out. What each state means, and when an action is sent again, is in [Operations and their states](execution-recovery.md#operations-and-their-states).
+
+`POST /api/v1/operations/{operation_id}/resolve` takes `{"outcome": "done"}` or `{"outcome": "not_done"}`, with an optional `note`. It sends nothing. It records what a person found, and the waiting run goes on with it. It answers `409` when the operation is not in doubt.
+
+## Agents
+
+`GET /api/v1/agents` lists the agents the tenant may use. Without an [agent registry](agent-governance.md#the-agent-registry), `registered` is `false` and the fields of the registration are `null`:
+
+```json
+{
+  "name": "analyst",
+  "description": "Analyses data and information, identifies patterns, risks and conclusions.",
+  "status": "active",
+  "registered": false,
+  "version": null,
+  "revision": null,
+  "owner": null,
+  "organization": null,
+  "purpose": null,
+  "environments": null,
+  "expires_at": null,
+  "data_scope": null,
+  "max_risk": null,
+  "tools": [
+    {
+      "name": "crm.add_note",
+      "access": "write",
+      "risk": "write",
+      "requires_approval": true,
+      "limited_arguments": [],
+      "expires_at": null
+    }
+  ],
+  "suspensions": []
+}
+```
+
+`status` is `active` or the [code](agent-governance.md#what-is-checked-and-when) of what stops the agent, such as `agent_suspended`. `suspend` needs `{"reason": "…"}`, 1 to 500 characters. Both answer with the agent. `reinstate` answers `409` when there is nothing to lift, or only the operator can lift it.
 
 ## Conversations
 
@@ -363,12 +535,12 @@ The body is `{"detail": "<message>"}`. For a schema violation, `detail` is a lis
 | Status | When |
 |---|---|
 | `401` | Missing, unknown, revoked or expired key. Wrong metrics token. Invalid or old Slack signature |
-| `403` | Key of another tenant, role without the permission, or agent not available to the tenant |
+| `403` | Key of another tenant, role without the permission, agent not available to the tenant, suspended or expired, or approving what you asked for yourself when a second person is required |
 | `404` | Not found, **owned by another tenant**, or the feature is off |
-| `409` | The state does not allow it: `run already completed`, `approval is executed, not pending`, a document still processing |
+| `409` | The state does not allow it: `run already completed`, a run already resumed, `approval is executed, not pending`, an operation that is not in doubt, a document still processing |
 | `413` | Upload too large |
 | `415` | Wrong content type |
-| `422` | Invalid request: empty objective, unknown agent, missing tenant |
+| `422` | Invalid request: empty objective, unknown agent, missing tenant, an `Idempotency-Key` used with another request |
 | `428` | Media notice not accepted |
 | `429` | Too many runs, ingestions or media requests at once |
 | `502`, `504` | Speech provider misconfigured, or timed out |

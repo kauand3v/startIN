@@ -88,7 +88,8 @@ class ImageHistoryError(RuntimeError):
 
 class ImageInputError(ValueError):
     """A run cannot be given images: ``code`` says why (``image_input_disabled``,
-    ``attachments_need_tenant`` or ``model_lacks_vision``)."""
+    ``attachments_need_tenant``, ``model_lacks_vision`` or
+    ``agent_data_scope``: the agent's registration does not include images)."""
 
     def __init__(self, message: str, *, code: str):
         self.code = code

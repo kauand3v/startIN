@@ -5,12 +5,12 @@ Authentication says who is calling and which tenant they act for
 perform there. Roles are fixed and ordered, each one adding to the previous:
 
 - ``viewer``: read runs and their traces, conversations, documents (and
-  search them), tools, approval requests and image attachments.
+  search them), agents, tools, approval requests and image attachments.
 - ``member``: viewer, plus start, cancel and resume runs, create and delete
   conversations, upload and delete documents and image attachments.
 - ``approver``: member, plus approve or reject tool calls held for approval.
 - ``admin``: approver, plus read the tenant's audit log and its token usage
-  and cost.
+  and cost, and suspend or reinstate agents for the tenant.
 
 A key has one role, chosen when an operator creates it
 (``python -m app.security keys create --role ...``). Keys created before
@@ -37,6 +37,9 @@ class Permission(StrEnum):
     DOCUMENTS_READ = "documents:read"
     DOCUMENTS_WRITE = "documents:write"
     TOOLS_READ = "tools:read"
+    #: Agent governance: the agents of the tenant, and suspending them.
+    AGENTS_READ = "agents:read"
+    AGENTS_MANAGE = "agents:manage"
     APPROVALS_DECIDE = "approvals:decide"
     AUDIT_READ = "audit:read"
     USAGE_READ = "usage:read"
@@ -58,6 +61,7 @@ _VIEWER = frozenset(
         Permission.CONVERSATIONS_READ,
         Permission.DOCUMENTS_READ,
         Permission.TOOLS_READ,
+        Permission.AGENTS_READ,
         Permission.ATTACHMENTS_READ,
     }
 )
@@ -68,7 +72,7 @@ _MEMBER = _VIEWER | {
     Permission.ATTACHMENTS_WRITE,
 }
 _APPROVER = _MEMBER | {Permission.APPROVALS_DECIDE}
-_ADMIN = _APPROVER | {Permission.AUDIT_READ, Permission.USAGE_READ}
+_ADMIN = _APPROVER | {Permission.AUDIT_READ, Permission.USAGE_READ, Permission.AGENTS_MANAGE}
 
 ROLE_PERMISSIONS: dict[Role, frozenset[Permission]] = {
     Role.VIEWER: _VIEWER,

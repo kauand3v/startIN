@@ -136,9 +136,10 @@ def test_a_run_with_images_is_held_to_the_floor():
     world = World(calls_all())
     run = asyncio.run(world.run(attachments=[A1, A2]))
 
-    assert run.status is RunStatus.COMPLETED, run.error
+    assert run.status is RunStatus.WAITING, run.error
     assert statuses(run) == HELD
     assert world.write.calls == [] and world.private.calls == []
+    assert {wait.approval_id for wait in run.waiting_for} == set(run.approval_requests)
     for approval_id in run.approval_requests:
         approval = world.executor.approvals.get(approval_id, any_tenant=True)
         assert approval.run_has_images is True
@@ -307,17 +308,18 @@ def test_a_resumed_run_keeps_the_floor():
         failed = await world.run(conversation_id=conversation, attachments=[A1])
         assert failed.status is RunStatus.FAILED
         world.client.replies = calls_all()
-        done = asyncio.Event()
+        paused = asyncio.Event()
 
-        async def on_finish(run):
-            done.set()
+        async def told(run):
+            paused.set()
 
-        resumed = world.orch.resume(failed, on_finish=on_finish)
-        await asyncio.wait_for(done.wait(), 2)
+        world.orch.add_listener(told)
+        resumed = world.orch.resume(failed)
+        await asyncio.wait_for(paused.wait(), 2)
         return resumed
 
     run = asyncio.run(scenario())
-    assert run.status is RunStatus.COMPLETED, run.error
+    assert run.status is RunStatus.WAITING, run.error
     assert statuses(run) == HELD
     # The run it resumes is an earlier run with images of the conversation.
     assert run.conversation_has_image_history is True

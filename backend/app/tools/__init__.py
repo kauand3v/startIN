@@ -8,7 +8,9 @@
 - :func:`floor_requires_approval`, :func:`use_image_provenance`: the calls
   that always need one in runs that involve images.
 - :class:`ToolExecutor`: the execution boundary every call goes through
-  (permission, schema, Guardian, approval, timeout, result size).
+  (permission, agent policy, schema, Guardian, approval, timeout, result size).
+- :class:`OperationJournal`: every action that can change something, recorded
+  before it runs and with its outcome, so that it is not done twice.
 - :class:`ApprovalService`: approval requests, decisions and their outcome,
   kept in SQLite (:class:`SQLiteApprovalStore`).
 - REST API tools and business application connectors (:mod:`app.tools.rest`),
@@ -21,6 +23,7 @@ their tools here.
 from .approvals import (
     Approval,
     ApprovalConflictError,
+    ApprovalForbiddenError,
     ApprovalNotFoundError,
     ApprovalNotifier,
     ApprovalService,
@@ -30,6 +33,8 @@ from .approvals import (
     SQLiteApprovalStore,
 )
 from .base import (
+    UNSETTLED,
+    Effect,
     ReadRisk,
     Tool,
     ToolAccess,
@@ -44,6 +49,17 @@ from .base import (
 from .config import ToolsConfig, ToolsConfigError, ToolsSettings
 from .executor import AgentToolbox, ToolCallObserver, ToolExecutor, ToolGuard, ToolLimits
 from .factory import Tooling, build_tooling
+from .operations import (
+    CancelReason,
+    Operation,
+    OperationConflictError,
+    OperationEvent,
+    OperationJournal,
+    OperationNotFoundError,
+    OperationStatus,
+    Outcome,
+)
+from .policy import AgentIdentity, AgentPolicy, PolicyDecision
 from .provenance import (
     TEXT_ONLY,
     ImageProvenance,
@@ -58,25 +74,47 @@ from .registry import (
     UnknownToolError,
     floor_requires_approval,
 )
-from .rest import RestAuth, RestConnector, RestConnectorConfig, RestOperation, RestOperationTool
+from .rest import (
+    RestAuth,
+    RestConnector,
+    RestConnectorConfig,
+    RestIdempotency,
+    RestOperation,
+    RestOperationTool,
+)
 
 __all__ = [
     "TEXT_ONLY",
+    "UNSETTLED",
+    "AgentIdentity",
+    "AgentPolicy",
     "AgentToolbox",
     "Approval",
     "ApprovalConflictError",
+    "ApprovalForbiddenError",
     "ApprovalNotFoundError",
     "ApprovalNotifier",
     "ApprovalPolicy",
     "ApprovalService",
     "ApprovalStatus",
     "ApprovalStore",
+    "CancelReason",
+    "Effect",
     "ImageProvenance",
     "InMemoryApprovalStore",
+    "Operation",
+    "OperationConflictError",
+    "OperationEvent",
+    "OperationJournal",
+    "OperationNotFoundError",
+    "OperationStatus",
+    "Outcome",
+    "PolicyDecision",
     "ReadRisk",
     "RestAuth",
     "RestConnector",
     "RestConnectorConfig",
+    "RestIdempotency",
     "RestOperation",
     "RestOperationTool",
     "SQLiteApprovalStore",

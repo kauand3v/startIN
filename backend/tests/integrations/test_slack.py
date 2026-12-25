@@ -18,7 +18,7 @@ from app.integrations.slack import (
 )
 from app.integrations.slack.messages import run_reply
 from app.orchestration import Plan, Run
-from app.tools import ToolAccess, ToolError, ToolRegistry
+from app.tools import Effect, ToolAccess, ToolError, ToolRegistry
 
 from .conftest import SECRET, TOKEN, FakeSlack, slack_settings
 
@@ -189,3 +189,36 @@ def test_the_reply_to_a_cancelled_run_says_it_was_stopped_and_by_whom():
     run.cancel("cancelled by key:abc")
 
     assert run_reply(run).splitlines()[0] == "Run stopped: cancelled by key:abc"
+
+
+@pytest.mark.parametrize(
+    ("answer", "effect"),
+    [
+        # Slack said no.
+        (httpx.Response(200, json={"ok": False, "error": "channel_not_found"}), Effect.NONE),
+        (httpx.Response(429, headers={"retry-after": "3"}), Effect.NONE),
+        (httpx.Response(404), Effect.NONE),
+        (httpx.ConnectError("refused"), Effect.NONE),
+        # Slack did not say, or said it may have been done.
+        (httpx.Response(200, json={"ok": False, "error": "fatal_error"}), Effect.UNKNOWN),
+        (httpx.Response(200, json={"ok": False, "error": "internal_error"}), Effect.UNKNOWN),
+        (httpx.Response(200, json={"ok": False}), Effect.UNKNOWN),
+        (httpx.Response(200, text="not json"), Effect.UNKNOWN),
+        (httpx.Response(503), Effect.UNKNOWN),
+        (httpx.ReadTimeout("no answer"), Effect.UNKNOWN),
+        (httpx.ReadError("reset"), Effect.UNKNOWN),
+    ],
+)
+def test_a_message_that_failed_says_whether_it_may_have_been_posted(answer, effect):
+    def handler(request):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    client = SlackClient(TOKEN, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    post = next(t for t in slack_tools(slack_settings(), client) if t.name == "slack.post_message")
+    with pytest.raises(ToolError) as info:
+        asyncio.run(post.invoke({"channel": "C0SALES", "text": "hi"}))
+    assert info.value.effect is effect
+    # Slack has no key to recognise a repeated message by.
+    assert post.idempotency_window is None

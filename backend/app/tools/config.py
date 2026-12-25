@@ -4,8 +4,12 @@ Environment variables (limits and where the file is):
 
 - ``TOOLS_CONFIG_PATH``: the tools file (JSON). Default ``tools.json``.
 - ``TOOL_TIMEOUT_SECONDS``, ``TOOL_MAX_CALLS_PER_TASK``,
-  ``TOOL_MAX_RESULT_CHARS``: see :class:`~app.tools.executor.ToolLimits`.
+  ``TOOL_MAX_RESULT_CHARS``, ``TOOL_IDEMPOTENT_ATTEMPTS``: see
+  :class:`~app.tools.executor.ToolLimits`.
 - ``TOOL_APPROVAL_TTL_SECONDS``: how long an approval request stays open.
+- ``TOOL_APPROVAL_SECOND_PERSON``: ``true`` so that whoever started or resumed
+  a run cannot approve what it asks for (needs ``AUTH_MODE=api_keys``: the
+  shared key does not say who is calling). Off by default.
 
 The tools file declares connectors, grants and approval overrides. It holds
 no secrets (a file containing something shaped like a credential is refused):
@@ -84,6 +88,7 @@ class ToolsConfig(BaseModel):
 class ToolsSettings(BaseModel):
     config_path: str = "tools.json"
     approval_ttl_seconds: float = Field(default=86_400, gt=0)
+    approval_second_person: bool = False
     limits: ToolLimits = Field(default_factory=ToolLimits)
 
     @classmethod
@@ -94,4 +99,6 @@ class ToolsSettings(BaseModel):
             values["config_path"] = raw
         if raw := env.get("TOOL_APPROVAL_TTL_SECONDS", "").strip():
             values["approval_ttl_seconds"] = raw
+        if raw := env.get("TOOL_APPROVAL_SECOND_PERSON", "").strip():
+            values["approval_second_person"] = raw
         return cls.model_validate(values)

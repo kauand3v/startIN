@@ -42,8 +42,20 @@ Tools (Phase 4): agents granted tools call them through the tool executor
 during their task. Each task records its tool calls (``TaskState.tool_calls``)
 as they happen, also when the task fails or times out. Calls that need
 human approval are not run: they are recorded as ``pending_approval`` and
-``run.approval_requests`` lists their approvals; the run never waits for a
-decision.
+``run.approval_requests`` lists their approvals.
+
+Waiting for a person. A task whose call needs an approval, or whose outcome
+nobody can tell, saves its progress (:class:`~app.agents.TaskCheckpoint`) and
+stops there. The other tasks go on; when none can, the run is ``waiting``. It
+holds no agent slot, its time does not count, and with the SQLite store it
+outlives the process. Once the calls a task waits for are settled (approved
+and run, rejected, expired, revoked, or resolved by a person), the same run
+goes on from that point: the agent gets the outcome of the call and the model
+is asked what comes next. Before anything runs, what may have changed
+meanwhile is checked again: the agent (suspended, expired), its tenant's
+permissions, the data it was given, who asked for the work, and at each tool
+call everything the executor checks. A run that ends otherwise (failed,
+cancelled) withdraws what it was waiting for.
 
 Security and observability (Phase 5):
 
@@ -67,22 +79,41 @@ Security and observability (Phase 5):
   use: the planner sees only those (with only the tools the tenant may use),
   and a run that names another agent fails at planning.
 
+Agent governance (:mod:`app.governance`), with ``governance``: an agent that
+is suspended, or that the agent registry does not allow to run, is not
+offered to the planner and is refused when a run names it. It is checked
+again before each task and retry, and when the agent is done: a suspension
+stops the work of runs in progress, and what the agent returned after it is
+not used. A model or tool call already sent is not interrupted. Each task
+records which definition of its agent did it (``agent_version``,
+``agent_revision``), and an agent is only given the documents, conversation
+messages and images its registration includes.
+
 Failure recovery and execution controls (Phase 5):
 
 - **Task retries.** A task that failed because the model providers were
   unavailable or rate limited is run again, up to ``AGENT_TASK_RETRIES``
-  times with a growing wait (see :mod:`.config`). A task that already ran a
-  tool, or asked for an approval, is never run again, so no action is done
-  twice. The tokens of failed attempts count in the task's usage.
+  times with a growing wait (see :mod:`.config`). A task that already called
+  tools goes on from its last saved progress, so no action is done twice; one
+  that saved none is not run again. The tokens of failed attempts count in the
+  task's usage.
 - **Cancel.** :meth:`Orchestrator.cancel` stops a background run: its tasks
   are stopped, the run ends ``cancelled`` with who cancelled it, and the
   cancellation is audited.
 - **Resume.** :meth:`Orchestrator.resume` starts a new run from a failed or
   cancelled one: same objective, tenant, conversation and plan, the tasks
-  that succeeded are reused as they are and the others run again (the
-  Guardian checks the objective again and the plan's agents are checked
-  against the tenant's permissions again). The new run records the one it
-  resumes (``run.resumed_from``) and is audited.
+  that succeeded are reused as they are, those that saved their progress go on
+  from there and the others run again (the Guardian checks the objective again
+  and the plan's agents are checked against the tenant's permissions again).
+  The new run records the one it resumes (``run.resumed_from``) and is
+  audited. Actions keep the name they had in the first run of the chain
+  (:mod:`app.tools.operations`), so what was done is not done again and what is
+  in doubt waits for a person. A run is resumed once, and not at all when a
+  task called a tool that may have changed something and left no progress to go
+  on from (runs from before progress was saved).
+- **Restarts.** The plan and every change of a task are stored as they happen.
+  A run that was working when the server stopped is failed on the next start
+  and can be resumed; one that was waiting still waits (:meth:`recover`).
 
 Images (Phase 7.2b): a run may be given images, as references to its
 tenant's attachments (``run.attachments``, see :mod:`.images`). They are read
@@ -109,7 +140,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Protocol
 
 from app.agents import (
@@ -126,20 +158,36 @@ from app.agents import (
     HistoryMessage,
     ReviewerAgent,
     SafeFetcher,
+    TaskCheckpoint,
     TaskInput,
+    TaskProgress,
+    TaskSuspended,
     build_specialists,
 )
 from app.agents.guardian import describe as describe_findings
 from app.core.lifecycle import ShuttingDownError
 from app.core.llm import ImageInput, Usage, image_gate, is_transient
 from app.core.tenancy import validate_tenant_id
+from app.governance import AgentGovernance, DataScope
 from app.knowledge.citations import Citation, CitationRegistry
 from app.observability.metrics import Metrics
 from app.observability.tracing import Trace, span, use_trace
 from app.observability.usage import UsageMeter, use_usage_scope
 from app.security.audit import AuditLog, AuditOutcome
 from app.security.tenants import TenantPermissions, allowed_agents
-from app.tools import ImageProvenance, ToolCallStatus, ToolExecutor, use_image_provenance
+from app.tools import (
+    UNSETTLED,
+    Approval,
+    ApprovalStatus,
+    ImageProvenance,
+    Operation,
+    OperationStatus,
+    ToolAccess,
+    ToolCallRecord,
+    ToolCallStatus,
+    ToolExecutor,
+    use_image_provenance,
+)
 
 from .config import OrchestrationSettings
 from .images import (
@@ -156,14 +204,15 @@ from .images import (
 )
 from .plan import Plan, PlanValidationError
 from .planner import Planner, PlanningError
-from .state import InMemoryRunStore, Run, RunStatus, RunStore, TaskState, TaskStatus
+from .state import InMemoryRunStore, Run, RunStatus, RunStore, TaskState, TaskStatus, Wait
 
 logger = logging.getLogger(__name__)
 
 #: Why a run's images were not sent (Phase 7.2b): the notice was withdrawn.
 _NO_CONSENT = "the image processing notice is no longer accepted by who started the run"
 
-#: Called with the finished run by :meth:`Orchestrator.submit`.
+#: Called with a run by :meth:`Orchestrator.submit` (when it finished) and to
+#: listeners (:meth:`Orchestrator.add_listener`).
 RunCallback = Callable[[Run], Awaitable[None]]
 
 #: Model routes of the Planner and the Reviewer (agents use their own name).
@@ -218,8 +267,17 @@ class Orchestrator:
         tenant_permissions: TenantPermissions | None = None,
         usage_meter: UsageMeter | None = None,
         images: ImageLoader | None = None,
+        governance: AgentGovernance | None = None,
+        tools: ToolExecutor | None = None,
     ):
         self.agents = agents
+        #: What the agents call tools with: where their actions and approvals
+        #: are recorded. Found from the agents when not given.
+        self.tools = tools or _executor_of(agents)
+        if self.tools is not None:
+            self.tools.operations.subscribe(self._operation_changed)
+        #: Which agents may work, and with what data; ``None``: no limits here.
+        self.governance = governance
         #: Reads the images of runs given attachments (Phase 7.2b); ``None``:
         #: runs cannot be given images.
         self.images = images
@@ -232,6 +290,12 @@ class Orchestrator:
         self.metrics = metrics
         #: Background runs started by submit() or resume(), by their asyncio task.
         self._background: dict[asyncio.Task[Run], Run] = {}
+        #: Called when a run finishes or starts waiting.
+        self._listeners: list[RunCallback] = []
+        #: What submit() and resume() were asked to call, by run id.
+        self._on_finish: dict[str, RunCallback] = {}
+        #: Small jobs started from synchronous code.
+        self._chores: set[asyncio.Task[None]] = set()
         #: Who asked to cancel each run being cancelled, by run id.
         self._cancel_requests: dict[str, str] = {}
         #: False once :meth:`drain` started: no new run is accepted.
@@ -261,6 +325,9 @@ class Orchestrator:
         conversation_id: str | None = None,
         actor: str | None = None,
         attachments: list[RunAttachment] | None = None,
+        reply_to: dict[str, str] | None = None,
+        request_key: str | None = None,
+        request_digest: str | None = None,
     ) -> Run:
         """Create and store a run, after the Guardian's objective checks.
 
@@ -287,7 +354,11 @@ class Orchestrator:
             tenant_id=tenant_id,
             conversation_id=conversation_id,
             created_by=actor,
+            requested_by=[actor] if actor else [],
             attachments=attachments or [],
+            reply_to=reply_to,
+            request_key=request_key,
+            request_digest=request_digest,
         )
         run.conversation_has_image_history = self._has_image_history(run)
         if self.guardian is not None:
@@ -319,8 +390,15 @@ class Orchestrator:
         return run
 
     def image_agents(self, tenant_id: str | None) -> list[str]:
-        """The agents ``tenant_id``'s runs may use that can see images."""
-        return [name for name in self.agents_for(tenant_id) if self.agents.get(name).sees_images()]
+        """The agents ``tenant_id``'s runs may use that can see images, and may."""
+        return [
+            name
+            for name in self.agents_for(tenant_id)
+            if self.agents.get(name).sees_images() and self._allows_data(name, DataScope.IMAGES)
+        ]
+
+    def _allows_data(self, agent: str, scope: DataScope) -> bool:
+        return self.governance is None or self.governance.allows_data(agent, scope)
 
     def image_destinations(self) -> list[str]:
         """Every model any agent may send a run's images to, in order: what
@@ -350,7 +428,8 @@ class Orchestrator:
         ``tenant_id`` (with ``agent`` only, or planned) can be given
         ``attachments``: image input must be on, the run needs a tenant, and
         the agent, or for a planned run at least one agent the tenant may use,
-        must be able to see images (``model_lacks_vision``)."""
+        must be able to see images (``model_lacks_vision``) and be registered
+        for them (``agent_data_scope``)."""
         if not attachments:
             return
         if self.images is None:
@@ -363,6 +442,17 @@ class Orchestrator:
                 "a run with images needs a tenant", code="attachments_need_tenant"
             )
         seeing = self.image_agents(tenant_id)
+        if (agent is None and not seeing) or (agent is not None and agent not in seeing):
+            candidates = self.agents_for(tenant_id)
+            if agent is not None:
+                candidates = [name for name in candidates if name == agent]
+            if any(self.agents.get(name).sees_images() for name in candidates):
+                who = f"agent {agent!r}" if agent else "the agents that can see images"
+                raise ImageInputError(
+                    f"{who} may not be given images: the agent registry does not include them "
+                    "in the data scope",
+                    code="agent_data_scope",
+                )
         if agent is not None and agent not in seeing:
             raise ImageInputError(
                 f"agent {agent!r} cannot see images: none of its models accepts them "
@@ -386,7 +476,8 @@ class Orchestrator:
         actor: str | None = None,
         attachments: list[RunAttachment] | None = None,
     ) -> Run:
-        """Execute ``objective`` and return the finished run.
+        """Execute ``objective`` and return the run once it finished, or once it
+        waits for a person (``run.status``).
 
         Errors from planning, agents or the review are recorded on the run
         (``status == "failed"``), not raised. If the call is cancelled, or an
@@ -415,16 +506,25 @@ class Orchestrator:
         actor: str | None = None,
         attachments: list[RunAttachment] | None = None,
         before_start: Callable[[Run], None] | None = None,
+        reply_to: dict[str, str] | None = None,
+        request_key: str | None = None,
+        request_digest: str | None = None,
     ) -> Run:
         """Start a run in the background and return it immediately.
 
         Must be called from a running event loop. Follow the run through
         :attr:`store`; :meth:`aclose` cancels runs still in flight.
-        ``on_finish`` is awaited with the run once it completes or fails (not
-        when it is cancelled at shutdown, nor for a run the Guardian blocked
-        before it started, which is returned already failed); its errors are
-        logged. Raises :class:`~app.core.lifecycle.ShuttingDownError` once
-        :meth:`drain` has started.
+        ``on_finish`` is awaited with the run once it completes or fails, also
+        after waiting for a person (not when it is cancelled at shutdown, nor
+        for a run the Guardian blocked before it started, which is returned
+        already failed); its errors are logged. It is forgotten if the server
+        restarts: ``reply_to`` is not, see :meth:`add_listener`. Raises
+        :class:`~app.core.lifecycle.ShuttingDownError` once :meth:`drain` has
+        started.
+
+        ``request_key`` names the request that asks for the run (what it said
+        is in ``request_digest``): the store keeps at most one run for it, and
+        :meth:`RunStore.find_request` finds it.
 
         ``before_start`` is called with the stored run before it can start
         (e.g. to record which attachments it uses); if it raises, the run is
@@ -440,6 +540,9 @@ class Orchestrator:
             conversation_id=conversation_id,
             actor=actor,
             attachments=attachments,
+            reply_to=reply_to,
+            request_key=request_key,
+            request_digest=request_digest,
         )
         if not run.finished:
             self._before_start(run, before_start)
@@ -507,10 +610,11 @@ class Orchestrator:
     ) -> Run:
         """Start, in the background, a new run that picks up ``source``.
 
-        ``source`` must be failed or cancelled after planning
-        (``source.resumable``). The new run has the same objective, tenant,
-        conversation and plan; the tasks that succeeded in ``source`` are
-        reused and the others run again. Like :meth:`submit` it is checked by
+        ``source`` must be failed or cancelled after planning, not resumed yet,
+        and safe to go on with (:meth:`check_resumable`). The new run has the
+        same objective, tenant, conversation and plan; the tasks that succeeded
+        in ``source`` are reused, those that saved their progress go on from
+        there and the others run again. Like :meth:`submit` it is checked by
         the Guardian first (a blocked objective gives a run that is already
         failed and is not started) and returned at once. Raises
         ``ValueError`` when ``source`` cannot be resumed, and the errors of
@@ -519,7 +623,10 @@ class Orchestrator:
         :meth:`drain` has started. ``before_start`` is as for :meth:`submit`.
         """
         self._check_accepting()
-        source.check_resumable()
+        if (stored := self.store.get(source.id)) is not None:
+            # The caller may have read it before another request resumed it.
+            source.resumed_by = stored.resumed_by
+        self.check_resumable(source)
         self.check_images(source.attachments, agent=None, tenant_id=source.tenant_id)
         run = self.create_run(
             source.objective,
@@ -527,13 +634,18 @@ class Orchestrator:
             conversation_id=source.conversation_id,
             actor=actor,
             attachments=[item.model_copy() for item in source.attachments],
+            reply_to=source.reply_to,
         )
         if run.finished:  # blocked by the Guardian: not started
             run.resumed_from = source.id
             self._persist(run)
             return run
-        run.resume_from(source)
-        self.store.update(run)
+        in_progress = [t.id for t in source.tasks if self._saved(source, t) is not None]
+        run.resume_from(source, in_progress=in_progress)
+        if not self.store.take_over(source, run):
+            run.fail("not started: another run already resumes the same run")
+            self._persist(run)
+            raise ValueError("run was already resumed by another run")
         if self.audit is not None:
             self.audit.record(
                 "run.resumed",
@@ -545,6 +657,7 @@ class Orchestrator:
                 details={
                     "resumed_from": source.id,
                     "reused_tasks": ",".join(t.id for t in run.tasks if t.reused),
+                    **({"continued_tasks": ",".join(in_progress)} if in_progress else {}),
                 },
             )
         logger.info("run resumed run_id=%s resumed_from=%s", run.id, source.id)
@@ -552,31 +665,93 @@ class Orchestrator:
         self._start_background(run, None, on_finish)
         return run
 
-    def _start_background(self, run: Run, agent: str | None, on_finish: RunCallback | None) -> None:
-        work = (
-            self.execute(run, agent=agent)
-            if on_finish is None
-            else self._execute_then(run, agent, on_finish)
+    def check_resumable(self, source: Run) -> None:
+        """Raise ``ValueError`` saying why ``source`` cannot be resumed, if it cannot."""
+        source.check_resumable()
+        for task in source.tasks:
+            if task.status is TaskStatus.SUCCEEDED or self._saved(source, task) is not None:
+                continue
+            if (tool := self._may_have_acted(source, task)) is not None:
+                raise ValueError(
+                    f"task {task.id} called {tool}, which may have changed something, and left no "
+                    "progress to go on from: running it again could repeat that. Start a new run "
+                    "instead"
+                )
+
+    def _saved(self, run: Run, task: TaskState) -> TaskCheckpoint | None:
+        """The progress an unfinished task can go on from."""
+        if task.status is TaskStatus.SUCCEEDED:
+            return None
+        return self.store.checkpoint(run.id, task.id)
+
+    def _may_have_acted(self, run: Run, task: TaskState) -> str | None:
+        """A tool the task called that may have changed something outside."""
+        if self.tools is not None:
+            for operation in self.tools.operations.for_task(run.origin_run_id or run.id, task.id):
+                if operation.attempts and operation.access is ToolAccess.WRITE:
+                    return operation.tool
+        for call in task.tool_calls:
+            if call.status is ToolCallStatus.DENIED or self._only_read(call.tool):
+                continue
+            if call.status is ToolCallStatus.PENDING_APPROVAL and self._never_ran(call):
+                continue
+            return call.tool
+        return None
+
+    def _only_read(self, tool: str) -> bool:
+        registry = self.tools.registry if self.tools is not None else None
+        return registry is not None and tool in registry and not registry.get(tool).can_write
+
+    def _never_ran(self, call: ToolCallRecord) -> bool:
+        """Whether the approval of a held call ended without running it."""
+        approvals = self.tools.approvals if self.tools is not None else None
+        if approvals is None or call.approval_id is None:
+            return False
+        approval = approvals.store.get(call.approval_id)
+        return approval is not None and approval.status in (
+            ApprovalStatus.REJECTED,
+            ApprovalStatus.EXPIRED,
+            ApprovalStatus.REVOKED,
         )
-        task = asyncio.create_task(work, name=f"run-{run.id}")
+
+    def add_listener(self, listener: RunCallback) -> None:
+        """Await ``listener`` with every background run that finishes or starts
+        waiting for a person, also after a restart; its errors are logged. What
+        it needs to know must be on the run (``run.reply_to``)."""
+        self._listeners.append(listener)
+
+    def _start_background(
+        self, run: Run, agent: str | None, on_finish: RunCallback | None = None
+    ) -> None:
+        if on_finish is not None:
+            self._on_finish[run.id] = on_finish
+        task = asyncio.create_task(self._work(run, agent), name=f"run-{run.id}")
         self._background[task] = run
         task.add_done_callback(self._forget)
 
     async def cancel(
         self, run_id: str, *, actor: str | None = None, wait: float = 5.0
     ) -> Run | None:
-        """Cancel a background run (started by :meth:`submit` or :meth:`resume`).
+        """Cancel a background run (started by :meth:`submit` or :meth:`resume`),
+        or one that waits for a person.
 
         The run's tasks are stopped (a tool call already sent may still take
-        effect), and the run ends ``cancelled``, with ``cancelled by <actor>``
-        as its error; the cancellation is audited. Waits up to ``wait``
-        seconds for the run to stop and returns it, normally cancelled by
-        then. Returns ``None`` when the run is not in progress here: unknown,
-        already finished, or started with :meth:`run`.
+        effect: its operation says what came of it), the approvals it was
+        waiting for are revoked, and the run ends ``cancelled``, with
+        ``cancelled by <actor>`` as its error; the cancellation is audited.
+        Waits up to ``wait`` seconds for the run to stop and returns it,
+        normally cancelled by then. Returns ``None`` when the run is not in
+        progress here: unknown, already finished, or started with :meth:`run`.
         """
         found = next(((t, r) for t, r in self._background.items() if r.id == run_id), None)
         if found is None:
-            return None
+            paused = self.store.get(run_id)
+            if paused is None or not self.store.claim(paused):
+                return None
+            self._cancelled(paused, actor or "system")
+            self._ended(paused)
+            await self._tell(paused)
+            return paused
         task, run = found
         if task.done() or run.finished:
             return None
@@ -607,18 +782,27 @@ class Orchestrator:
                 },
             )
 
-    async def _execute_then(self, run: Run, agent: str | None, on_finish: RunCallback) -> Run:
+    async def _work(self, run: Run, agent: str | None) -> Run:
+        """What a background run does: work until it finishes or has to wait,
+        then tell those who asked to know."""
         try:
             await self.execute(run, agent=agent)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: S110 - execute() logged it and recorded it on the run
             pass
-        try:
-            await on_finish(run)
-        except Exception:
-            logger.exception("run callback failed run_id=%s", run.id)
+        await self._tell(run)
         return run
+
+    async def _tell(self, run: Run) -> None:
+        callbacks = list(self._listeners)
+        if run.finished and (on_finish := self._on_finish.pop(run.id, None)) is not None:
+            callbacks.insert(0, on_finish)
+        for callback in callbacks:
+            try:
+                await callback(run)
+            except Exception:
+                logger.exception("run callback failed run_id=%s", run.id)
 
     def _forget(self, task: asyncio.Task[Run]) -> None:
         run = self._background.pop(task, None)
@@ -630,20 +814,56 @@ class Orchestrator:
                     run.abort("cancelled")
                 else:
                     self._cancelled(run, actor)
-                self._persist(run)
+                self._ended(run)
         else:
             # The error is already logged and recorded on the run by execute().
             task.exception()
         if run is not None:
             self._cancel_requests.pop(run.id, None)
+            if run.finished:
+                self._on_finish.pop(run.id, None)
 
     def model_routes(self) -> list[str]:
         """The routes ``MODEL_ROUTES`` may name: every agent, the Planner and the Reviewer."""
         return sorted({*self.agents.names(), PLANNER_ROUTE, REVIEWER_ROUTE})
 
     def agents_for(self, tenant_id: str | None) -> list[str]:
-        """The agents runs of ``tenant_id`` may use."""
-        return allowed_agents(self.tenant_permissions, tenant_id, self.agents.names())
+        """The agents runs of ``tenant_id`` may use, now."""
+        names = allowed_agents(self.tenant_permissions, tenant_id, self.agents.names())
+        if self.governance is None:
+            return names
+        return [n for n in names if self.governance.check_agent(n, tenant_id).allowed]
+
+    def refuse_agent(
+        self,
+        agent: str,
+        tenant_id: str | None,
+        *,
+        actor: str,
+        run_id: str | None = None,
+        task_id: str | None = None,
+    ) -> str | None:
+        """Why a run of ``tenant_id`` that names ``agent`` may not use it, or
+        ``None`` when it may. A refusal by the agent policy is audited."""
+        if not allowed_agents(self.tenant_permissions, tenant_id, [agent]):
+            return f"agent {agent!r} is not available for this tenant"
+        if self.governance is None:
+            return None
+        decision = self.governance.check_agent(agent, tenant_id)
+        if decision.allowed:
+            return None
+        self.governance.record_denied(
+            agent, decision, actor=actor, tenant_id=tenant_id, run_id=run_id, task_id=task_id
+        )
+        return f"agent {agent!r} {decision.reason}"
+
+    def _unavailable(self, run: Run, agent: str) -> str:
+        """Why ``run`` cannot use ``agent``, which is not among its agents."""
+        refused = self.refuse_agent(
+            agent, run.tenant_id, actor=run.created_by or "system", run_id=run.id
+        )
+        with_images = " with images" if run.attachments else ""
+        return refused or f"agent {agent!r} is not available for this tenant{with_images}"
 
     @property
     def active_runs(self) -> int:
@@ -655,10 +875,15 @@ class Orchestrator:
         return sum(1 for run in self._background.values() if run.tenant_id == tenant_id)
 
     async def execute(self, run: Run, *, agent: str | None = None) -> Run:
-        """Execute a run made by :meth:`create_run` (or prepared by :meth:`resume`)."""
-        if run.finished:
+        """Execute a run made by :meth:`create_run` (or prepared by :meth:`resume`,
+        or claimed by :meth:`_go_on`) until it finishes or waits for a person."""
+        if run.finished or run.status is RunStatus.WAITING:
             return run
-        mode = "resumed" if run.resumed_from else "single" if agent else "planned"
+        if run.status is RunStatus.RUNNING:
+            mode = "continued"
+        else:
+            mode = "resumed" if run.resumed_from else "single" if agent else "planned"
+        started = time.monotonic()
         logger.info("run started run_id=%s mode=%s", run.id, mode)
         trace = Trace(run.trace_id, run.trace, max_spans=self.settings.trace_max_spans)
         if self.usage_meter is not None and run.cost is None:
@@ -676,7 +901,9 @@ class Orchestrator:
             ):
                 limit = self.settings.run_timeout_seconds
                 try:
-                    async with asyncio.timeout(limit) as deadline:
+                    # The time it worked before it had to wait counts.
+                    left = max(limit - run.active_seconds, 0.0)
+                    async with asyncio.timeout(left) as deadline:
                         await self._drive(run, agent)
                 except TimeoutError:
                     if not deadline.expired():
@@ -709,16 +936,79 @@ class Orchestrator:
                 logger.warning(
                     "trace spans dropped run_id=%s count=%d", run.id, trace.dropped_spans
                 )
+            run.active_seconds += time.monotonic() - started
             if self.metrics is not None:
                 self.metrics.runs_active.dec()
-                usage = run.usage
-                elapsed = (
-                    (run.finished_at - run.created_at).total_seconds() if run.finished_at else None
+                if run.finished:
+                    self._count_finished(run)
+            if run.finished:
+                self._ended(run, counted=True)
+            else:
+                self._persist(run)
+
+    def _count_finished(self, run: Run) -> None:
+        if self.metrics is None or run.finished_at is None:
+            return
+        elapsed = (run.finished_at - run.created_at).total_seconds() - run.waited_seconds
+        usage = run.usage
+        self.metrics.run_finished(
+            run.status.value, max(elapsed, 0.0), usage.prompt_tokens, usage.completion_tokens
+        )
+
+    def _ended(self, run: Run, *, counted: bool = False) -> None:
+        """What every run leaves behind: nothing pending in its name, its calls
+        as they ended, and its record."""
+        if not counted:
+            self._count_finished(run)
+        if self.tools is not None and self.tools.approvals is not None:
+            try:
+                withdrawn = self.tools.approvals.run_ended(
+                    run.id, reason=f"the run that asked is {run.status.value}"
                 )
-                self.metrics.run_finished(
-                    run.status.value, elapsed, usage.prompt_tokens, usage.completion_tokens
-                )
-            self._persist(run)
+            except Exception:
+                logger.exception("approvals of a finished run not withdrawn run_id=%s", run.id)
+            else:
+                if withdrawn:
+                    self._chore(self.tools.approvals.announce(withdrawn))
+        self._refresh_calls(run)
+        self._persist(run)
+        if (
+            self.memory is not None
+            and run.tenant_id is not None
+            and run.conversation_id is not None
+            and not self.memory.exists(run.tenant_id, run.conversation_id)
+        ):
+            self.conversation_deleted(run.tenant_id, run.conversation_id)
+
+    def conversation_deleted(self, tenant_id: str, conversation_id: str) -> None:
+        """Drop what the runs of a deleted conversation saved of it. One that
+        is not finished keeps it until it is."""
+        self.store.forget_conversation(tenant_id, conversation_id)
+
+    def _chore(self, work: Coroutine[None, None, None]) -> None:
+        """Do ``work`` on the side; :meth:`aclose` waits for it."""
+        try:
+            task = asyncio.get_running_loop().create_task(work)
+        except RuntimeError:  # no loop: nobody to do it
+            work.close()
+            return
+        self._chores.add(task)
+        task.add_done_callback(self._chores.discard)
+
+    def _refresh_calls(self, run: Run) -> bool:
+        """Bring the tool calls that had no outcome up to date with the journal."""
+        if self.tools is None:
+            return False
+        changed = False
+        for task in run.tasks:
+            for index, call in enumerate(task.tool_calls):
+                if call.status not in UNSETTLED or call.operation_id is None:
+                    continue
+                now = self.tools.outcome(call.operation_id)
+                if now is not None and now.status is not call.status:
+                    task.tool_calls[index] = now.model_copy(update={"reused": call.reused})
+                    changed = True
+        return changed
 
     def _limit_hit(self, run: Run, limit: str, value: float | int) -> None:
         logger.warning("run stopped by a limit run_id=%s limit=%s value=%s", run.id, limit, value)
@@ -756,6 +1046,138 @@ class Orchestrator:
             # not turned into a failure.
             logger.exception("run could not be stored run_id=%s", run.id)
 
+    # -- Waiting for a person, and going on --------------------------------
+
+    def _suspend(self, run: Run) -> None:
+        """Pause ``run``: only people can make it go on."""
+        run.wait(self._waits(run))
+        logger.info(
+            "run waiting run_id=%s for=%s",
+            run.id,
+            ",".join(f"{wait.reason}:{wait.tool}" for wait in run.waiting_for),
+        )
+        if self.audit is not None:
+            self.audit.record(
+                "run.waiting",
+                actor="system",
+                tenant_id=run.tenant_id,
+                outcome=AuditOutcome.SUCCESS,
+                target_type="run",
+                target_id=run.id,
+                details={
+                    "operations": ",".join(wait.operation_id for wait in run.waiting_for),
+                    "reasons": ",".join(sorted({wait.reason for wait in run.waiting_for})),
+                },
+            )
+
+    def _waits(self, run: Run) -> list[Wait]:
+        waits = []
+        for task in run.tasks:
+            if task.status is not TaskStatus.WAITING:
+                continue
+            for call, operation in self._unsettled(task):
+                if operation is None or operation.settled:
+                    continue
+                in_doubt = operation.status in (
+                    OperationStatus.UNKNOWN,
+                    OperationStatus.NEEDS_REVIEW,
+                )
+                waits.append(
+                    Wait(
+                        task_id=task.id,
+                        tool=call.tool,
+                        operation_id=operation.id,
+                        approval_id=operation.approval_id,
+                        reason="review" if in_doubt else "approval",
+                    )
+                )
+        return waits
+
+    def _unsettled(self, task: TaskState) -> list[tuple[ToolCallRecord, Operation | None]]:
+        """The calls ``task`` waits for, with what the journal says of them now."""
+        if self.tools is None:
+            return []
+        return [
+            (call, self.tools.operations.get(call.operation_id))
+            for call in task.tool_calls
+            if call.status in UNSETTLED and call.operation_id is not None
+        ]
+
+    def _ready(self, task: TaskState) -> bool:
+        """Whether everything a waiting task waits for is settled."""
+        return all(operation is None or operation.settled for _, operation in self._unsettled(task))
+
+    def _anything_ready(self, run: Run) -> bool:
+        return any(t.status is TaskStatus.WAITING and self._ready(t) for t in run.tasks)
+
+    def _operation_changed(self, operation: Operation) -> None:
+        """The journal's listener. Only looks again later: the change may not
+        be final yet, and whoever made it must not wait for a run."""
+        if operation.run_id is None or operation.status is OperationStatus.IN_PROGRESS:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # :meth:`continue_ready` finds it.
+        loop.call_soon(self._look_again, operation.run_id)
+
+    def _look_again(self, run_id: str) -> None:
+        run = self.store.get(run_id)
+        if run is None:
+            return
+        if run.status is RunStatus.WAITING:
+            if self._anything_ready(run):
+                self._go_on(run)
+            elif (waits := self._waits(run)) != run.waiting_for:
+                run.waiting_for = waits
+                self._refresh_calls(run)
+                self._persist(run)
+        elif run.finished and self._refresh_calls(run):
+            self._persist(run)
+
+    def _go_on(self, run: Run) -> None:
+        """Take up a waiting run where it stopped."""
+        if not self.accepting:
+            return  # The next start does.
+        if not self.store.claim(run):
+            return
+        logger.info("run continued run_id=%s waited_s=%.0f", run.id, run.waited_seconds)
+        if self.audit is not None:
+            self.audit.record(
+                "run.continued",
+                actor="system",
+                tenant_id=run.tenant_id,
+                outcome=AuditOutcome.SUCCESS,
+                target_type="run",
+                target_id=run.id,
+                details={"waited_seconds": round(run.waited_seconds)},
+            )
+        self._start_background(run, None)
+
+    def recover(self) -> None:
+        """At startup, once the stores settled what the stopped server left:
+        withdraw the approvals of runs that can no longer use them. Runs that
+        wait are taken up by :meth:`continue_ready`."""
+        approvals = self.tools.approvals if self.tools is not None else None
+        if approvals is None:
+            return
+        for approval in approvals.store.with_status(ApprovalStatus.PENDING):
+            run = self._run_of(approval)
+            if run is not None and run.finished:
+                approvals.run_ended(run.id, reason=f"the run that asked is {run.status.value}")
+                self._refresh_calls(run)
+                self._persist(run)
+
+    def _run_of(self, approval: Approval) -> Run | None:
+        return self.store.get(approval.run_id) if approval.run_id is not None else None
+
+    def continue_ready(self) -> None:
+        """Go on with every waiting run that can, and bring what the others
+        wait for up to date. Called at startup and periodically, for what
+        changed while nobody was listening (another process, a restart)."""
+        for run in self.store.waiting():
+            self._look_again(run.id)
+
     async def drain(self, grace_seconds: float) -> int:
         """Stop accepting runs and wait up to ``grace_seconds`` for the
         background runs in progress to finish. Returns how many are still
@@ -779,6 +1201,8 @@ class Orchestrator:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._chores:
+            await asyncio.gather(*self._chores, return_exceptions=True)
         for agent in self.agents:
             if close := getattr(agent, "aclose", None):
                 await close()
@@ -811,9 +1235,19 @@ class Orchestrator:
     async def _drive(self, run: Run, agent: str | None) -> Run:
         objective = run.objective
         history = self._history(run)
+        going_on = run.status is RunStatus.RUNNING
         images = await self._load_images(run)
         if images is None:
+            if going_on:
+                run.stop_tasks("not continued")
             return run
+        if going_on:
+            # It waited for a person, and goes on for whoever asked for it.
+            if (refused := self._requester_refused(run)) is not None:
+                run.stop_tasks("not continued")
+                run.fail(f"not continued: {refused}")
+                return run
+            return await self._finish(run, objective, history, images)
         if run.resumed_from is not None:
             if not self._check_resumed_plan(run):
                 return run
@@ -841,7 +1275,14 @@ class Orchestrator:
             return run
 
         run.start(plan)
+        # From here on a restart can be recovered from: the plan is known.
+        self._persist(run)
         return await self._finish(run, objective, history, images)
+
+    def _requester_refused(self, run: Run) -> str | None:
+        """Why whoever started (or resumed) ``run`` may no longer have it done."""
+        check = self.tools.requester_check if self.tools is not None else None
+        return check(run.requested_by[-1]) if check is not None and run.requested_by else None
 
     async def _load_images(self, run: Run) -> list[ImageInput] | None:
         """The run's images, read now and kept in memory for this execution
@@ -896,10 +1337,7 @@ class Orchestrator:
             try:
                 for task in plan.tasks:
                     if task.agent in self.agents and task.agent not in allowed:
-                        raise PlanValidationError(
-                            f"agent {task.agent!r} is not available for this tenant"
-                            + (" with images" if run.attachments else "")
-                        )
+                        raise PlanValidationError(self._unavailable(run, task.agent))
                 plan.validate_for(allowed, max_tasks=len(plan.tasks))
             except PlanValidationError as exc:
                 plan_span.fail(str(exc))
@@ -915,8 +1353,22 @@ class Orchestrator:
         history: list[HistoryMessage],
         images: list[ImageInput],
     ) -> Run:
-        """Run the tasks, then aggregate and review the result."""
-        await self._execute(run, history, images)
+        """Run the tasks, then aggregate and review the result; or, when they
+        can only go on once a person decides, leave the run waiting."""
+        while True:
+            await self._execute(run, history, images)
+            if not any(t.status is TaskStatus.WAITING for t in run.tasks):
+                break
+            if self._over_budget(run) or any(
+                t.status in (TaskStatus.FAILED, TaskStatus.SKIPPED) for t in run.tasks
+            ):
+                run.stop_tasks("stopped: the run cannot succeed any more")
+                break
+            # Nothing can change between this look and the pause: both happen
+            # without giving way to other work.
+            if not self._anything_ready(run):
+                self._suspend(run)
+                return run
 
         failed = [t for t in run.tasks if t.status is not TaskStatus.SUCCEEDED]
         if self._over_budget(run):
@@ -933,7 +1385,8 @@ class Orchestrator:
             run.complete(output)
         else:
             run.start_review()
-            with span("review") as review_span:
+            self._persist(run)
+            with use_usage_scope(agent=REVIEWER_ROUTE), span("review") as review_span:
                 try:
                     run.review = await self.reviewer.review(
                         for_reviewer(
@@ -981,20 +1434,19 @@ class Orchestrator:
         with_images = " with images" if run.attachments else ""
         if agent is not None:
             if agent in self.agents and agent not in allowed:
-                raise PlanValidationError(
-                    f"agent {agent!r} is not available for this tenant{with_images}"
-                )
+                raise PlanValidationError(self._unavailable(run, agent))
             plan = Plan.single(agent, run.objective)
             plan.validate_for(allowed, max_tasks=self.settings.max_plan_tasks)
             return plan
         if not allowed:
             raise PlanValidationError(f"no agents are available for this tenant{with_images}")
-        plan, run.planning_usage = await self.planner.plan(
-            for_planner(run.objective, run.attachments),
-            self.agents.describe(allowed, tenant_id=run.tenant_id),
-            max_tasks=self.settings.max_plan_tasks,
-            history=history,
-        )
+        with use_usage_scope(agent=PLANNER_ROUTE):
+            plan, run.planning_usage = await self.planner.plan(
+                for_planner(run.objective, run.attachments),
+                self.agents.describe(allowed, tenant_id=run.tenant_id),
+                max_tasks=self.settings.max_plan_tasks,
+                history=history,
+            )
         return plan
 
     async def _execute(
@@ -1002,21 +1454,24 @@ class Orchestrator:
     ) -> None:
         done = {task.id: asyncio.Event() for task in run.tasks}
         slots = self._semaphore()
-        # Results reused from a resumed run keep their labels.
-        citations = CitationRegistry(c for t in run.tasks if t.reused for c in t.citations)
+        # Results of a resumed run, or from before this one waited, keep their labels.
+        citations = CitationRegistry(
+            c for t in run.tasks if t.status is TaskStatus.SUCCEEDED for c in t.citations
+        )
 
         async def execute(state: TaskState) -> None:
             try:
-                if state.reused:
+                if state.ended or (state.status is TaskStatus.WAITING and not self._ready(state)):
                     return
                 for dep in state.depends_on:
                     await done[dep].wait()
-                blocked = [
-                    d for d in state.depends_on if run.task(d).status is not TaskStatus.SUCCEEDED
-                ]
+                needed = [run.task(d) for d in state.depends_on]
+                blocked = [t.id for t in needed if t.ended and t.status is not TaskStatus.SUCCEEDED]
                 if blocked:
                     state.skip(f"dependencies did not succeed: {', '.join(blocked)}")
                     return
+                if any(not t.ended for t in needed):
+                    return  # One of them waits for a person, so this one does too.
                 async with slots:
                     if self._over_budget(run):
                         state.skip(
@@ -1052,7 +1507,23 @@ class Orchestrator:
         citations: CitationRegistry,
         images: list[ImageInput],
     ) -> None:
+        goes_on = state.status is TaskStatus.WAITING
+        saved = self.store.checkpoint(run.id, state.id) if self.tools is not None else None
+        if (problem := self._cannot_go_on(run, state, saved, images)) is not None:
+            if not goes_on:
+                state.start()
+            state.fail(problem)
+            self._persist(run)
+            logger.warning(
+                "task not continued run_id=%s task=%s error=%s", run.id, state.id, problem
+            )
+            return
         agent = self.agents.get(state.agent)
+        progress = (
+            TaskProgress(saved, lambda cp: self.store.save_checkpoint(run.id, state.id, cp))
+            if self.tools is not None
+            else None
+        )
         inputs = [
             TaskInput(
                 task_id=dep.id,
@@ -1069,23 +1540,46 @@ class Orchestrator:
             instruction=state.instruction,
             inputs=inputs,
             tenant_id=run.tenant_id,
-            history=history,
+            may_read_documents=self._allows_data(state.agent, DataScope.DOCUMENTS),
+            history=history if self._allows_data(state.agent, DataScope.CONVERSATION) else [],
             run_id=run.id,
+            origin_run_id=run.origin_run_id,
+            requested_by=run.requested_by,
+            progress=progress,
+            tool_calls=state.tool_calls,
             images=images,
         )
         # The agent appends tool calls to this list as they happen, so they are
         # part of the task (and visible while it runs) whatever its outcome.
         # Retries reuse the same task, so the list keeps every attempt's calls.
         state.tool_calls = task.tool_calls
+        identity = self.governance.identity(state.agent) if self.governance else None
+        if identity is not None:
+            state.agent_version, state.agent_revision = identity.version, identity.revision
         state.start()
-        logger.info("task started run_id=%s task=%s agent=%s", run.id, state.id, state.agent)
+        self._persist(run)
+        logger.info(
+            "task %s run_id=%s task=%s agent=%s",
+            "continued" if saved is not None else "started",
+            run.id,
+            state.id,
+            state.agent,
+        )
         timeout = self.settings.task_timeout_seconds
         with (
-            use_usage_scope(task_id=state.id),
-            span("task", task_id=state.id, agent=state.agent) as task_span,
+            use_usage_scope(task_id=state.id, agent=state.agent),
+            span(
+                "task",
+                task_id=state.id,
+                agent=state.agent,
+                agent_revision=state.agent_revision,
+            ) as task_span,
         ):
-            spent = Usage()  # tokens of the attempts that failed
+            # Tokens of the attempts that failed, or from before the task waited.
+            spent = state.usage if goes_on else Usage()
             while True:
+                if self._stopped_by_policy(run, state, spent):
+                    break
                 if images and not self._may_send_images(run):
                     # Consent was withdrawn while the run was in progress.
                     state.fail(f"images not sent: {_NO_CONSENT}", usage=spent)
@@ -1097,6 +1591,9 @@ class Orchestrator:
                         result = await asyncio.wait_for(agent.run(task), timeout=timeout)
                 except TimeoutError:
                     state.fail(f"timed out after {timeout:g}s", usage=spent)
+                except TaskSuspended as exc:
+                    if not self._stopped_by_policy(run, state, spent + exc.usage):
+                        state.wait(usage=spent + exc.usage)
                 except AgentError as exc:
                     error = exc
                 except Exception as exc:
@@ -1104,11 +1601,13 @@ class Orchestrator:
                     logger.exception("task crashed run_id=%s task=%s", run.id, state.id)
                     state.fail(f"unexpected error: {type(exc).__name__}: {exc}", usage=spent)
                 else:
-                    self._finish_task(run, state, result, inputs, citations, spent)
+                    # Suspended, or expired, while it worked: its result is not used.
+                    if not self._stopped_by_policy(run, state, spent + result.usage):
+                        self._finish_task(run, state, result, inputs, citations, spent)
                 if error is None:
                     break
                 spent += error.usage
-                if not self._should_retry(run, state, error, spent):
+                if not self._should_retry(run, state, error, spent, progress):
                     state.fail(str(error), usage=spent)
                     break
                 await self._before_retry(run, state, error)
@@ -1120,8 +1619,14 @@ class Orchestrator:
                 completion_tokens=state.usage.completion_tokens,
                 tool_calls=len(state.tool_calls),
             )
-            if state.status is not TaskStatus.SUCCEEDED:
+            if state.status is TaskStatus.FAILED:
                 task_span.fail(state.error or state.status.value)
+        if state.status is TaskStatus.SUCCEEDED and self.tools is not None:
+            self.store.drop_checkpoint(run.id, state.id)
+        self._persist(run)
+        if state.status is TaskStatus.WAITING:
+            logger.info("task waiting run_id=%s task=%s", run.id, state.id)
+            return
         if self.metrics is not None:
             latency = state.latency_ms
             self.metrics.task_finished(
@@ -1135,23 +1640,82 @@ class Orchestrator:
             state.latency_ms or 0,
         )
 
-    def _should_retry(self, run: Run, state: TaskState, error: AgentError, spent: Usage) -> bool:
+    def _cannot_go_on(
+        self,
+        run: Run,
+        state: TaskState,
+        saved: TaskCheckpoint | None,
+        images: list[ImageInput],
+    ) -> str | None:
+        """Why the task may not run, or go on from ``saved``, as things are now.
+        Whether its agent may work at all is checked with every attempt."""
+        if state.agent not in self.agents:
+            return f"agent {state.agent!r} is no longer available"
+        # The plan was checked when the run started. One that waited goes on
+        # with the agents as they are registered now.
+        if images and not self._allows_data(state.agent, DataScope.IMAGES):
+            return f"agent {state.agent!r} may no longer be given its images"
+        if saved is None:
+            if state.status is TaskStatus.WAITING:
+                return "its saved progress is missing, so it cannot go on"
+            return None
+        if saved.agent != state.agent or saved.tenant_id != run.tenant_id:
+            return "its saved progress belongs to another agent or tenant"
+        for call, operation in self._unsettled(state):
+            if operation is None:
+                return f"the record of its call to {call.tool} is missing, so it cannot go on"
+        # The conversation it goes on with holds what it was given then.
+        for scope, given in (
+            (DataScope.DOCUMENTS, bool(saved.sources)),
+            (DataScope.CONVERSATION, saved.has_history),
+            (DataScope.IMAGES, saved.image_message is not None),
+        ):
+            if given and not self._allows_data(state.agent, scope):
+                return f"agent {state.agent!r} may no longer be given its {scope.value}"
+        return None
+
+    def _stopped_by_policy(self, run: Run, state: TaskState, usage: Usage) -> bool:
+        """Fail the task if its agent may not work, now. ``usage``: spent so far."""
+        refused = self.refuse_agent(
+            state.agent,
+            run.tenant_id,
+            actor=run.created_by or "system",
+            run_id=run.id,
+            task_id=state.id,
+        )
+        if refused is None:
+            return False
+        state.fail(f"stopped by the agent policy: {refused}", usage=usage)
+        return True
+
+    def _should_retry(
+        self,
+        run: Run,
+        state: TaskState,
+        error: AgentError,
+        spent: Usage,
+        progress: TaskProgress | None,
+    ) -> bool:
         """Whether a failed attempt is worth another one (AGENT_TASK_RETRIES).
 
-        Only for transient provider failures, and never once the task ran a
-        tool or asked for an approval (calls refused before running do not
-        count), nor when the run's token budget is used up.
+        Only for transient provider failures, and not when the run's token
+        budget is used up. Once the task ran a tool or asked for an approval
+        (calls refused before running do not count), only if it saved its
+        progress: then it goes on from there instead of starting over.
         """
-        if state.attempts > self.settings.task_retries or not is_transient(error):
+        # Not `attempts`: that also counts going on after a person decided.
+        if len(state.retry_errors) >= self.settings.task_retries or not is_transient(error):
             return False
-        if any(call.status is not ToolCallStatus.DENIED for call in state.tool_calls):
+        if (progress is None or progress.checkpoint is None) and any(
+            call.status is not ToolCallStatus.DENIED for call in state.tool_calls
+        ):
             return False
         budget = self.settings.run_max_tokens
         return budget is None or run.usage.total_tokens + spent.total_tokens < budget
 
     async def _before_retry(self, run: Run, state: TaskState, error: AgentError) -> None:
         state.retry_errors.append(str(error))
-        delay = self.settings.task_retry_backoff_seconds * 2 ** (state.attempts - 1)
+        delay = self.settings.task_retry_backoff_seconds * 2 ** (len(state.retry_errors) - 1)
         logger.warning(
             "task retried run_id=%s task=%s attempt=%d delay_s=%g error=%s",
             run.id,
@@ -1198,6 +1762,15 @@ class Orchestrator:
             state.succeed(output, model=result.model, usage=spent + result.usage, citations=cited)
 
 
+def _executor_of(agents: AgentRegistry) -> ToolExecutor | None:
+    """The executor the agents call tools with, if any was given tools."""
+    for agent in agents:
+        toolbox = getattr(agent, "toolbox", None)
+        if toolbox is not None:
+            return toolbox.executor
+    return None
+
+
 def aggregate(run: Run) -> str:
     """Combine the outputs of the plan's final tasks into the run's result."""
     if run.plan is None:
@@ -1224,6 +1797,7 @@ def build_orchestrator(
     metrics: Metrics | None = None,
     tenant_permissions: TenantPermissions | None = None,
     usage_meter: UsageMeter | None = None,
+    governance: AgentGovernance | None = None,
 ) -> Orchestrator:
     """An orchestrator with the built-in agents on ``client``.
 
@@ -1236,7 +1810,9 @@ def build_orchestrator(
     replaces the one built from ``guardian_policy`` (pass the same instance
     the tool executor uses). ``audit`` and ``metrics`` record runs (Phase 5);
     ``tenant_permissions`` limits the agents each tenant's runs may use;
-    ``usage_meter`` records the tokens and cost of every run.
+    ``usage_meter`` records the tokens and cost of every run; ``governance``
+    says which agents may work and with what data (pass the same instance to
+    the tool executor).
 
     Model routes (Phase 6): when ``client`` can route (a
     :class:`~app.core.llm.ModelRouter`, which has ``for_route``), each agent,
@@ -1269,4 +1845,6 @@ def build_orchestrator(
         metrics=metrics,
         tenant_permissions=tenant_permissions,
         usage_meter=usage_meter,
+        governance=governance,
+        tools=tools,
     )

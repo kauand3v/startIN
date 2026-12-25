@@ -252,8 +252,9 @@ uploads at once (503 over HTTP, the busy reply in Slack), finishes the HTTP
 requests already open (up to 10 seconds), and gives runs and ingestion in
 progress `SHUTDOWN_GRACE_SECONDS` (default 20) to finish. Runs
 still going after that are cancelled; at the next start they are marked failed
-("interrupted"), and `POST /api/v1/runs/{id}/resume` runs them again, reusing
-the tasks that had succeeded. Compose waits up to 40 seconds
+("interrupted"), and `POST /api/v1/runs/{id}/resume` goes on from where they
+stopped, without repeating an action. Runs that wait for an approval still
+wait. See [After a restart](execution-recovery.md#after-a-restart). Compose waits up to 40 seconds
 (`stop_grace_period`) before it kills the container: keep
 `SHUTDOWN_GRACE_SECONDS` at 30 or less.
 
@@ -263,7 +264,9 @@ Set `KOREAI_VERSION` back to the previous release and run `up -d --wait` again
 (the same note on Redis health applies).
 The backend only adds tables and columns, never drops them, but a release may
 write data an older one cannot read: if the older backend fails to start or misbehaves,
-restore the backup taken before the upgrade.
+restore the backup taken before the upgrade. In particular, end the runs that
+wait for a person before going back to a version from before runs could wait: see
+[Upgrading and going back](execution-recovery.md#upgrading-and-going-back).
 
 ## Backups
 

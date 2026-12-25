@@ -19,6 +19,9 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 - Runs over HTTP: start, list and read. Off by default. ([#8])
 - Cancel a run, resume a failed or cancelled one, and retry tasks after a provider outage. ([#12])
 - Time limit and token budget per run, and a limit of runs in flight per tenant. ([#11])
+- Runs wait for a person and go on by themselves after the decision, also when the backend was restarted in between. New status `waiting`, for runs and tasks. ([#30])
+- A durable record of every action, written before it is sent, with an API to read it and to settle an action whose outcome nobody can tell. ([#30])
+- `Idempotency-Key` on `POST /api/v1/runs`, so that sending a request again does not start a second run. ([#30])
 
 **Knowledge and memory**
 
@@ -31,6 +34,9 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 - Human approval of write actions, with single execution, expiry and an API. ([#10])
 - Slack: mentions start runs, agents read and post in allowed channels, and buttons decide approvals. ([#10])
 - Four roles, a permission on every route, and a file of agents and tools allowed per tenant. ([#12])
+- Optional registry of agents: owner, version, environments, expiry, data scope, highest risk and limits on arguments. Agents can be suspended and reinstated at once, with or without it. ([#30])
+- Open approvals can be revoked, and whoever asked for a run can be kept from approving what it asks for. ([#30])
+- REST operations can declare that their service recognises idempotency keys. Only those may be sent again. ([#30])
 
 **Model providers**
 
@@ -48,6 +54,7 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 - Audit log, run traces and Prometheus metrics. ([#11])
 - Token and cost ledger, priced from configuration. ([#12])
+- Usage and cost by agent, and a metric of actions in doubt. ([#30])
 - Readiness endpoint, graceful drain on shutdown and online SQLite backups. ([#13])
 - Production Compose stack, release workflow for versioned images with SBOM and provenance, and an operations runbook. The workflow has not been run yet. ([#13])
 - `wait-for-health.sh`, which waits for a container with a bound. ([#24])
@@ -65,6 +72,10 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 ### Changed
 
+- **Approving continues the run.** It used to execute the action only, and the run had already ended without it. ([#30])
+- Resuming a run goes on from the last tool call that was saved, instead of starting unfinished tasks from the beginning. A run can be resumed once. ([#30])
+- An action whose outcome nobody can tell is `unknown` and waits for a person. It used to be reported as `failed`. ([#30])
+- A task that has called tools can be retried after a provider outage. It goes on from the last call. ([#30])
 - The project is now called **startIN**. Code identifiers keep the first name, `koreai`. (`eb37812`, 21 December)
 - The earlier prototypes moved to `prototypes/`. The product does not use them. ([#5])
 - In runs that involve images, writes, sensitive reads and unclassified tools always wait for approval, whatever the tools file says. ([#25])
@@ -72,6 +83,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 ### Fixed
 
+- Resuming a run could send again an action that an unfinished task had already sent. ([#30])
+- A crash lost the results of the tasks that had finished during the run. ([#30])
 - Gemini: function call ids are returned as the API expects, and malformed metadata leads to fallback instead of an error. ([#14])
 - The Redis cache could wait twice as long as its limit. ([#14])
 - Images of deleted conversations stayed on disk when attachments were turned off. They are now removed at startup and every hour. ([#20], [#23])
@@ -80,6 +93,7 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 ### Security
 
+- An approved call is checked again right before it is sent, also against the agent's suspension and expiry, the key that asked for the run, and changes of the tool's configuration since the request. ([#30])
 - API keys bound to one tenant, stored as hashes, with expiry and revocation. The shared development key is refused in production. ([#11])
 - Runs, documents, conversations, approvals and audit events are isolated per tenant. ([#11])
 - Secrets can be read from files, and are redacted from logs. ([#11])
@@ -96,6 +110,7 @@ No performance figures of the platform have been published. The evaluation of th
 
 ### Documentation
 
+- Pages on [agent governance](docs/agent-governance.md) and on [execution, approvals and recovery](docs/execution-recovery.md), with what is guaranteed and what is not. ([#30])
 - README rewritten for startIN. ([#15])
 - Design decision on images, the Guardian and the Reviewer. ([#22])
 - Documentation aligned with the code of Phases 1 to 7.2b. ([#24])
@@ -114,6 +129,9 @@ Relevant if you deployed `main` during December:
 - Callers must accept the current image notice again. Until then, runs with images answer `428`. ([#27])
 - A connector's `GET` without `read_risk` waits for approval in runs that involve images. ([#25])
 - The backend image is larger, and image screening needs about 1.5 GB more memory when image input is on. ([#27])
+- Clients that poll a run have to handle the status `waiting`. A run no longer finishes while an approval is open. ([#30])
+- Before you go back to an earlier version, end the waiting runs. Earlier code cannot read them. See [Upgrading and going back](docs/execution-recovery.md#upgrading-and-going-back). ([#30])
+- A run that failed before the upgrade can be resumed only when none of its tasks may have changed something. ([#30])
 
 ## Earlier prototypes
 
@@ -142,3 +160,4 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#26]: https://github.com/kauand3v/startIN/pull/26
 [#27]: https://github.com/kauand3v/startIN/pull/27
 [#28]: https://github.com/kauand3v/startIN/pull/28
+[#30]: https://github.com/kauand3v/startIN/pull/30

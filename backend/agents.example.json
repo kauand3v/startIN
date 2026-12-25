@@ -1,0 +1,36 @@
+{
+  "agents": {
+    "researcher": {
+      "version": "1.0.0",
+      "owner": "Knowledge team",
+      "organization": "Example Ltd",
+      "purpose": "Answers questions from the uploaded documents, with citations.",
+      "environments": ["development", "test", "production"],
+      "data_scope": ["documents", "conversation"],
+      "max_risk": "sensitive_read",
+      "grants": [
+        {"tools": ["crm.find_contacts"], "requires_approval": true}
+      ]
+    },
+    "analyst": {
+      "version": "1.0.0",
+      "owner": "Sales operations",
+      "organization": "Example Ltd",
+      "purpose": "Analyses the sales pipeline and keeps notes on key contacts.",
+      "environments": ["development", "test", "production"],
+      "data_scope": ["conversation"],
+      "max_risk": "write",
+      "grants": [
+        {"tools": ["crm.find_contacts"]},
+        {"tools": ["crm.add_note"], "arguments": {"contact_id": ["c42", "c43"]}}
+      ]
+    },
+    "creative": {
+      "version": "1.0.0",
+      "owner": "Marketing",
+      "organization": "Example Ltd",
+      "purpose": "Drafts texts from the results of other agents. No tools and no data of its own.",
+      "environments": ["development", "test", "production"]
+    }
+  }
+}

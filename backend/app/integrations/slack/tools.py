@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.tools import ReadRisk, Tool, ToolAccess, ToolError
+from app.tools import Effect, ReadRisk, Tool, ToolAccess, ToolError
 
 from .client import SlackClient, SlackError, escape
 from .config import SlackSettings
@@ -45,7 +45,10 @@ class _SlackTool(Tool):
 
     def _check_channel(self, channel: str) -> None:
         if not self._settings.is_allowed_channel(channel):
-            raise ToolError(f"channel {channel!r} is not allowed")
+            raise ToolError(f"channel {channel!r} is not allowed", effect=Effect.NONE)
+
+    def _failed(self, exc: SlackError) -> ToolError:
+        return ToolError(str(exc), effect=Effect.NONE if exc.refused else Effect.UNKNOWN)
 
 
 class SlackPostMessageTool(_SlackTool):
@@ -78,7 +81,7 @@ class SlackPostMessageTool(_SlackTool):
                 channel, escape(arguments["text"]), thread_ts=arguments.get("thread_ts")
             )
         except SlackError as exc:
-            raise ToolError(str(exc)) from None
+            raise self._failed(exc) from None
 
 
 class SlackReadMessagesTool(_SlackTool):
@@ -106,7 +109,7 @@ class SlackReadMessagesTool(_SlackTool):
         try:
             messages = await self._client.history(channel, arguments.get("limit", 20))
         except SlackError as exc:
-            raise ToolError(str(exc)) from None
+            raise self._failed(exc) from None
         return {
             "channel": channel,
             "messages": [

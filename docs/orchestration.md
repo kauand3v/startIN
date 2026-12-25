@@ -1,6 +1,6 @@
 # Orchestration
 
-How an objective becomes a result: planning, dependencies, passing results along, combining them and reviewing them. For limits, retries, cancel and resume, see [Execution engine](execution-engine.md).
+How an objective becomes a result: planning, dependencies, passing results along, combining them and reviewing them. For limits, retries, waiting, cancel and resume, see [Execution engine](execution-engine.md).
 
 - [From objective to result](#from-objective-to-result)
 - [1. The objective is checked](#1-the-objective-is-checked)
@@ -27,6 +27,8 @@ flowchart TD
     VALID -- yes --> READY
     ONE --> READY["Start every task whose<br/>dependencies succeeded"]:::core
     READY --> TASK["Agent works"]:::agent
+    TASK -- "a call needs a person" --> WAIT["Task waits,<br/>then goes on from that call"]:::guard
+    WAIT --> TASK
     TASK --> G2{"Guardian:<br/>output clean?"}:::guard
     G2 -- no --> TF["Output dropped, task failed,<br/>dependents skipped"]
     G2 -- yes --> MORE{"Tasks left?"}
@@ -108,23 +110,27 @@ stateDiagram-v2
     direction LR
     [*] --> planning
     planning --> running: valid plan
+    running --> waiting: no task can go on without a person
+    waiting --> running: approved, refused, expired or resolved
     running --> reviewing: all tasks succeeded
     running --> completed: review off
     reviewing --> completed: verdict attached
     planning --> failed
     running --> failed
+    waiting --> failed: may no longer go on
     reviewing --> failed
     planning --> cancelled
     running --> cancelled
+    waiting --> cancelled
     reviewing --> cancelled
     completed --> [*]
     failed --> [*]
     cancelled --> [*]
 ```
 
-Tasks go from `pending` to `running`, then to `succeeded` or `failed`. A task that never starts because a dependency failed, or because the token budget ran out, is `skipped`. Transitions are checked in code, and an illegal one raises an error.
+Tasks go from `pending` to `running`, then to `succeeded` or `failed`. A task whose tool call needs a person is `waiting`, and `running` again after the decision. A task that never starts because a dependency failed, or because the token budget ran out, is `skipped`. Transitions are checked in code, and an illegal one raises an error.
 
-There is no status for "waiting for a person". See [how approvals relate to runs](governance.md#approvals-and-the-run).
+What a run waits for, and how it goes on, is in [Execution engine](execution-engine.md#waiting-for-a-person).
 
 ## What a run records
 
@@ -133,10 +139,13 @@ There is no status for "waiting for a person". See [how approvals relate to runs
 | `plan`, `tasks[]` | Each task with its agent, instruction, status, output, error, model, usage, tool calls, attempts and times |
 | `output`, `citations` | The result and the passages it cites |
 | `review` | Verdict, the model that gave it, its usage |
-| `approval_requests` | Ids of the actions waiting for a person |
+| `approval_requests` | Ids of the approvals that are still open |
+| `waiting_for`, `waiting_since`, `waited_seconds` | The calls a run waits for and why, since when, and how long it has waited in total |
 | `guardian_findings` | Rules that matched, never the text |
 | `usage`, `planning_usage`, `review_usage`, `cost` | Tokens and priced cost |
-| `created_by`, `resumed_from`, `trace_id` | Who started it, what it continues, its trace |
+| `created_by`, `requested_by` | Who started it, and everybody who asked for it, resumes included |
+| `resumed_from`, `resumed_by`, `origin_run_id` | The run it continues, the run that continued it, and the first of the chain |
+| `trace_id` | Its trace |
 
 `GET /api/v1/runs/{run_id}/trace` adds the timeline: spans for planning, each task, each model attempt, each tool call, each document search and the review.
 
@@ -152,4 +161,4 @@ There is no status for "waiting for a person". See [how approvals relate to runs
 6. The Reviewer compares the reply with the objective and checks the claims marked `[S1]` and `[S2]` against their passages.
 7. The run is `completed`. The caller reads the output, two citations with page numbers, a verdict, the tokens and the cost.
 
-If `risks` had also been granted a CRM tool and tried to add a note, the note would not have been written. The run would finish the same way, with the note listed in `approval_requests`.
+If `risks` had also been granted a CRM tool and asked to add a note, the note would not have been written yet. `reply` depends on `risks`, so the run would be `waiting`, with the note in `waiting_for`. After somebody approves or rejects it, `risks` finishes knowing the outcome, and steps 5 to 7 follow.

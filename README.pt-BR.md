@@ -37,7 +37,9 @@ O startIN é a camada entre os dois. Ele não treina modelos e não é uma janel
 | **[Planejamento](docs/orchestration.md)** | Transforma um objetivo em tarefas com dependências, confere o plano e executa em paralelo o que é independente |
 | **[Conhecimento](docs/knowledge-memory.md)** | Busca nos PDFs que você envia e cita arquivo, página e trecho |
 | **[Ferramentas](docs/governance.md)** | Chama suas aplicações REST e o Slack, com endereços fixos e argumentos validados |
-| **[Aprovação humana](docs/governance.md#human-approval)** | Segura as escritas até alguém aprovar, pela API ou pelo Slack |
+| **[Aprovação humana](docs/governance.md#human-approval)** | Segura as escritas até alguém aprovar, pela API ou pelo Slack. O run espera e continua depois da decisão |
+| **[Governança dos agentes](docs/agent-governance.md)** | Dá a cada agente um responsável, limites e uma data de validade, e permite suspendê-lo na hora |
+| **[Recuperação segura](docs/execution-recovery.md)** | Registra cada ação antes de enviá-la, para que uma nova tentativa, uma retomada ou um reinício não a repita |
 | **[Escolha de modelos](docs/providers.md)** | Quatro provedores, uma sequência de modelos por agente, troca automática quando um falha |
 | **[Tenants e papéis](docs/security.md)** | Separa dados, ferramentas e agentes de cada tenant, com quatro papéis para as chaves de API |
 | **[Evidências](docs/execution-engine.md#observing-a-run)** | Guarda linha do tempo, tokens, custo e um log de auditoria em que só se acrescenta |
@@ -97,7 +99,7 @@ Em todos os diagramas, verde-limão é um agente, coral é um controle que pode 
 | **Reviewer** | Compara o resultado com o objetivo, e o que foi citado com a fonte |
 | **Guardian** | Regras, sem modelo por trás. Barra credenciais e os padrões que você proibir |
 
-Cada agente pode usar um modelo próprio. Um agente novo exige código: ainda não dá para criar agentes por configuração. Mais em [Sistema de agentes](docs/agent-system.md).
+Cada agente pode usar um modelo próprio. Um arquivo opcional registra quem responde por cada agente, o que ele pode fazer e até quando. Ele limita os agentes que já existem: um agente novo ainda exige código. Mais em [Sistema de agentes](docs/agent-system.md) e em [Governança dos agentes](docs/agent-governance.md).
 
 ## Ciclo de execução
 
@@ -112,10 +114,13 @@ stateDiagram-v2
     direction LR
     [*] --> planning
     planning --> running
+    running --> waiting: precisa de uma pessoa
+    waiting --> running: decidido
     running --> reviewing
     reviewing --> completed
     planning --> failed
     running --> failed
+    waiting --> failed
     reviewing --> failed
     failed --> planning: retomar, como novo run
     completed --> [*]
@@ -124,7 +129,7 @@ stateDiagram-v2
 Um run é assíncrono: a API responde `202` e você consulta até o resultado sair. Tempo, chamadas de ferramentas e tarefas em paralelo são limitados, e dá para definir um orçamento de tokens. Um run que falhou ou foi cancelado pode ser retomado sem pagar de novo pelas tarefas que deram certo.
 
 > [!WARNING]
-> Retomar recomeça as tarefas inacabadas do zero. Se uma delas já tinha enviado uma ação a outro sistema, pode enviar de novo. O startIN não promete que uma ação aconteça exatamente uma vez. [Leia isto antes de retomar](docs/execution-engine.md#resume).
+> O startIN não promete que uma ação aconteça exatamente uma vez em outro sistema. Ele não repete uma ação que foi feita. Se a conexão cair ou o servidor parar enquanto uma ação está sendo enviada, daqui não dá para saber se ela aconteceu. Nesse caso uma pessoa precisa conferir, a menos que você tenha declarado que o outro sistema reconhece pedidos repetidos. [O que é garantido](docs/execution-recovery.md#what-is-guaranteed).
 
 ## Governança e aprovação humana
 
@@ -137,9 +142,9 @@ Nada é permitido por padrão. Uma chamada de ferramenta passa por seis controle
 5. Uma **pessoa** aprovou, se a chamada altera algo. É o padrão para toda escrita, e quem opera pode desligar por ferramenta.
 6. O **endereço**, o método e o caminho são os que quem opera fixou.
 
-A aprovação pendente mostra os argumentos exatos. Ao aprovar, todas as verificações rodam de novo e a chamada é enviada no máximo uma vez, mesmo que duas pessoas apertem o botão juntas. Se ela for interrompida, o startIN a marca como falha e não envia de novo, mas a ação pode já ter acontecido. Se ninguém decidir em 24 horas, o pedido expira.
+A aprovação pendente mostra os argumentos exatos. Aprovar não derruba nenhum limite: todas as verificações rodam de novo naquele momento, e duas pessoas apertando o botão juntas enviam a chamada uma vez só. Se não der para saber se uma ação aprovada aconteceu, uma pessoa confere e [diz o que houve](docs/execution-recovery.md#settling-an-action-in-doubt). Se ninguém decidir em 24 horas, o pedido expira.
 
-O run não espera pela decisão. Ele termina e lista o que ficou pendente, e aprovar executa aquela ação sem continuar o run. [Governança](docs/governance.md) traz o modelo completo, com os papéis e o log de auditoria.
+O run espera pela decisão e depois continua sozinho, com o resultado da ação ou com a recusa. Com `MEMORY_ENABLED`, ele também sobrevive a um reinício do backend. Um run em espera não ocupa a vaga de nenhum agente, e a espera não conta no limite de tempo dele. [Governança](docs/governance.md) traz o modelo completo, com os papéis e o log de auditoria.
 
 ## Conhecimento e memória
 
@@ -333,7 +338,7 @@ curl "localhost:8000/api/v1/approvals?status=pending" "${H[@]}"
 curl -X POST localhost:8000/api/v1/approvals/<id da aprovação>/approve "${H[@]}"
 ```
 
-A nota é gravada pelo último comando, e não antes dele.
+Até lá, o run fica em `waiting`. A nota é gravada pelo último comando, e não antes dele, e o run segue até o resultado.
 
 </details>
 
@@ -372,7 +377,7 @@ As páginas em `docs/` estão em inglês.
 |---|---|
 | Rodar | [Primeiros passos](docs/getting-started.md), [Configuração](docs/configuration.md), [Implantação](docs/deployment.md) |
 | Entender | [Arquitetura](docs/architecture.md), [Sistema de agentes](docs/agent-system.md), [Orquestração](docs/orchestration.md), [Motor de execução](docs/execution-engine.md) |
-| Controlar | [Governança](docs/governance.md), [Segurança](docs/security.md), [Provedores](docs/providers.md) |
+| Controlar | [Governança](docs/governance.md), [Governança dos agentes](docs/agent-governance.md), [Aprovações e recuperação](docs/execution-recovery.md), [Segurança](docs/security.md), [Provedores](docs/providers.md) |
 | Construir | [Referência da API](docs/api-reference.md), [Conhecimento e memória](docs/knowledge-memory.md), [Frontend](docs/frontend.md) |
 | Acompanhar | [Histórico de mudanças](CHANGELOG.md), [Roadmap](docs/roadmap.md), [Política de documentação](docs/DOCUMENTATION_MAINTENANCE.md) |
 
@@ -382,8 +387,8 @@ O [índice da documentação](docs/README.md) lista todas as páginas.
 
 | Estado | O quê |
 |---|---|
-| **Pronto** | Orquestração, conhecimento, memória, ferramentas, aprovações, segurança, observabilidade, etapas de áudio e imagem |
-| **Em andamento**, fora da `main` | Um novo Control Center. Um registro de agentes governados. Um registro de operações, para que um run retomado não repita uma ação |
+| **Pronto** | Orquestração, conhecimento, memória, ferramentas, aprovações, agentes governados, runs que esperam uma pessoa e continuam, segurança, observabilidade, etapas de áudio e imagem |
+| **Em andamento**, fora da `main` | Um novo Control Center |
 | **Planejado** | Uma primeira versão, documentos como entrada de runs, streaming, PostgreSQL, mais conectores |
 | **Bloqueado** | Vários backends, até o PostgreSQL estar no lugar |
 
