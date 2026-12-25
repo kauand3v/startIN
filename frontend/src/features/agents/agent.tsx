@@ -72,7 +72,9 @@ function Profile({ agent, back }: { agent: WorkspaceAgent; back: React.ReactNode
                   </Link>
                 </>
               ) : (
-                <span className="text-ivory-soft">No execution in progress needs it.</span>
+                <span className="text-ivory-soft">
+                  {agent.available ? "No execution in progress needs it." : "It gets no work now."}
+                </span>
               )}
             </div>
           </Section>

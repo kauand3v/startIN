@@ -60,9 +60,12 @@ describe("a profile", () => {
 
   it("shows who suspended it and why, and leaves the change to an admin", async () => {
     const entry = registryAgent({ status: "agent_suspended", owner: "Sales operations", suspensions: [{ by_operator: false, reason: "Wrong answers", suspended_by: "key:747121d9dce6", suspended_at: "2026-05-04T10:00:00Z" }] });
-    server({ workspace: workspace({ role: "viewer" }), routes: { "GET /api/backend/agents": [entry] } });
+    const all = workspace({ role: "viewer" });
+    const agents = all.agents.map((agent) => ({ ...agent, available: agent.name !== "analyst" }));
+    server({ workspace: { ...all, agents }, routes: { "GET /api/backend/agents": [entry] } });
     show(<Agent name="analyst" />);
     expect(await screen.findByText("Suspended by Key 747121d9dce6: Wrong answers")).toBeVisible();
+    expect(screen.getByText("It gets no work now.")).toBeVisible();
     expect(screen.getByText("Sales operations")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Reinstate" })).toBeNull();
   });
