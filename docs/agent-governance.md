@@ -136,7 +136,8 @@ call was refused, but never which values would have been allowed.
 Suspension is the kill switch. It works with or without a registry, and counts
 from the next check on, in a server that is already running.
 
-A tenant's administrator suspends an agent for that tenant:
+A tenant's administrator suspends an agent for that tenant, on the agent's page in
+the [Control Center](frontend.md) or with the API:
 
 ```bash
 curl -X POST localhost:8000/api/v1/agents/analyst/suspend "${H[@]}" \
@@ -211,4 +212,5 @@ the operator suspended an agent for everyone.
 - **Events without a tenant** (`agent.registered`, and suspensions for every tenant)
   are not in `GET /api/v1/audit`, which only shows a tenant's own. They are in the
   `koreai.audit` log lines and in the database.
-- **No Control Center screen** shows or manages agents yet.
+- **The Control Center** shows the registration and suspends for one tenant. It does
+  not edit the registry, and suspending for every tenant takes the command line.

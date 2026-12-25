@@ -3,6 +3,7 @@
 The **Control Center** is the web application of startIN. You write an objective, follow the agents, decide what they may do outside and read the result. It works on the same [API](api-reference.md) that everything else uses. How to develop it is in [`frontend/README.md`](../frontend/README.md).
 
 - [Pages](#pages)
+- [Executions that wait](#executions-that-wait)
 - [Sign in](#sign-in)
 - [How it talks to the backend](#how-it-talks-to-the-backend)
 - [What it needs](#what-it-needs)
@@ -21,11 +22,11 @@ All ten screens are in [Screenshots](screenshots.md), and ten recordings of them
 
 | Address | What you do there |
 |---|---|
-| `/` | **Command Center.** Write an objective, attach images, and see the agents of the current execution, its activity and what waits for a decision. Three views: Command, Immersive and Focus |
+| `/` | **Command Center.** Write an objective, attach images, and see the agents of the current execution, its activity and what waits for a person. Three views: Command, Immersive and Focus |
 | `/executions`, `/executions/<id>` | The history with filters, and the result, tasks, timeline, tools and cost of one. Cancel, resume, download |
 | `/orchestration` | The plan of an execution as a graph or a timeline |
-| `/agents`, `/agents/<name>` | What each agent is for, does now and did lately, with its models and tools |
-| `/governance` | Approve or deny with the exact arguments in view. What each role may do, and the audit log |
+| `/agents`, `/agents/<name>` | What each agent is for, does now and did lately, with its models, its tools and its [registration](agent-governance.md). An admin suspends and reinstates it here |
+| `/governance` | Approve or deny with the exact arguments in view, and settle [actions in doubt](#executions-that-wait). What each role may do, and the audit log |
 | `/knowledge` | Add, search and delete documents. Memory |
 | `/workspace` | Conversations and stored images |
 | `/integrations` | Model providers, tools and channels, with their last known state |
@@ -33,6 +34,17 @@ All ten screens are in [Screenshots](screenshots.md), and ten recordings of them
 | `/settings` | Motion, navigation and the session |
 
 `/dashboard` is a prototype from the earlier code base, and its numbers are simulated. It opens only in development. A production build answers `404`.
+
+## Executions that wait
+
+An execution that needs a person shows *Waiting for a decision* and what it waits for. It goes on by itself after the answer. How long it waited is in its *Record*, and left out of the timeline.
+
+| It waits for | Where to answer | Who |
+|---|---|---|
+| **An approval** | Open the request: approve or deny the action, with exactly what the tool would receive | `approver`, `admin` |
+| **A check** | A card says *Nobody knows whether it happened*. The action was sent, and [nobody can tell whether it happened](execution-recovery.md#settling-an-action-in-doubt). Look in the other system, choose *Say what happened* and then *It happened* or *It did not happen*, with a note if you like. Nothing is sent again by this | `approver`, `admin` |
+
+Both are on the page of the execution, in the Command Center and on Governance. A `viewer` or `member` sees them and cannot answer.
 
 ## Sign in
 
@@ -66,7 +78,7 @@ sequenceDiagram
 
 - The browser never calls the backend. The Next.js server forwards a fixed list of routes and refuses the rest.
 - A change needs the same origin and a header that another site cannot send.
-- **Changes are never repeated automatically.** A double click sends one objective. When no answer comes back, nobody knows whether the execution started: the page says so and asks you to look before you send it again. Sending the same draft again is safe: it carries the same [`Idempotency-Key`](api-reference.md#start-a-run), and the backend answers with the first execution. Without `MEMORY_ENABLED` that holds until the backend restarts.
+- **Changes are never repeated automatically.** A double click sends one objective. When no answer comes back, the execution may have started anyway, and the page says so. Sending the same draft again is safe: it carries the same [`Idempotency-Key`](api-reference.md#start-a-run), and the backend answers with the first execution. Without `MEMORY_ENABLED` that holds until the backend restarts.
 - **Nothing is made up.** What the backend cannot tell is shown as unavailable.
 
 Every route behind every screen is in [STARTIN_API_MAPPING.md](../STARTIN_API_MAPPING.md).
@@ -89,6 +101,7 @@ Set `API_URL` when the backend is not on `http://localhost:8000`. Node.js 20.19+
 
 - **No event stream.** An execution in progress is read every second, and the list of executions every 2.5 to 10 seconds.
 - **The 100 latest executions.** The history and the numbers of each agent go no further back.
+- An open request can be approved or denied here. [Withdrawing it](governance.md#human-approval) needs the API.
 - Providers, tools and keys are shown and not changed here. The backend reads them when it starts.
 - No choice of model for one execution, no editing of a plan, no time estimate and no use of processor or memory: the backend has no route for them.
 - No voice input. In English only.
@@ -97,8 +110,8 @@ Set `API_URL` when the backend is not on `http://localhost:8000`. Node.js 20.19+
 
 | How | What |
 |---|---|
-| In CI | Lint, types, 323 unit and component tests, the production build and the image |
-| By hand, with a simulated model | 33 browser tests (`npm run e2e`) in Chromium with the real backend: the main flow from objective to result, approvals by two people at once, failures, a lost answer, roles, phone sizes, keyboard, and WCAG 2.2 A and AA with axe |
+| In CI | Lint, types, 343 unit and component tests, the production build and the image |
+| By hand, with a simulated model | 42 browser tests (`npm run e2e`) in Chromium with the real backend: the main flow from objective to result, approvals by two people at once, an action in doubt, a suspended agent, a crash of the backend, failures, a lost answer, roles, another workspace, phone sizes, keyboard, and WCAG 2.2 A and AA with axe |
 | By hand, with a real model | The screens and recordings, with Qwen 2.5 in Ollama |
 | Not tested | Other browsers, screen readers, real phones, many people at once. Images in objectives have component tests only. So has the shared-key sign-in, which was also tried once by hand, with the real backend |
 

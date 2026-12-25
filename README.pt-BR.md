@@ -195,8 +195,8 @@ A interface web faz o que os exemplos abaixo fazem com `curl`. Ela está em ingl
 | | |
 |---|---|
 | **Command Center** | Escreva um objetivo, veja os agentes trabalharem nele e decida o que está esperando. Três visões: Command, Immersive e Focus |
-| **Executions, Orchestration, Agents** | O histórico, o plano como grafo ou linha do tempo, e o que cada agente faz e já fez |
-| **Governance** | Aprovações com os argumentos exatos, o que cada papel pode fazer e o log de auditoria |
+| **Executions, Orchestration, Agents** | O histórico, o plano como grafo ou linha do tempo, e o que cada agente faz e já fez. Um admin pode suspender um agente |
+| **Governance** | Aprovações com os argumentos exatos, ações cujo resultado ninguém sabe, o que cada papel pode fazer e o log de auditoria |
 | **Knowledge, Workspace** | Documentos, busca, conversas e imagens guardadas |
 | **Integrations, System** | Provedores, ferramentas, serviços, limites, uso e custo |
 

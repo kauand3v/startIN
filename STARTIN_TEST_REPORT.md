@@ -1,21 +1,20 @@
 # startIN test report
 
-Tests of the Control Center and of the backend route it added, run on December 23 and 24, 2026. The
-last browser run and CI are on the code of pull request
-[#29](https://github.com/kauand3v/startIN/pull/29), over `main` at `cd0f09a`. **Every number here comes from a run that was made.** What
-was not run is listed as such.
+Tests of the Control Center together with the governed backend, run on December 25, 2026, on the code of
+pull request [#31](https://github.com/kauand3v/startIN/pull/31), over `main` at `f850de5`. **Every number
+here comes from a run that was made.** What was not run is listed as such.
 
 ## Result
 
 | Suite | Result |
 |---|---|
-| Frontend, unit and component (Vitest) | **323 passed**, 0 failed, 28 files |
-| Browser, end to end (Playwright) | **33 passed**, 0 failed, in one run. Run by hand. See [below](#the-last-browser-run) |
-| Backend (pytest) | **1,782 passed**, 0 skipped, in CI with Python 3.11 and 3.12. See [below](#the-backend-run) |
+| Frontend, unit and component (Vitest) | **343 passed**, 0 failed, 28 files |
+| Browser, end to end (Playwright) | **42 passed**, 0 failed, 0 skipped, in one run. Run by hand. See [below](#the-last-browser-run) |
+| Backend (pytest) | **2,172 passed**, 0 failed, 3 skipped, by hand. The three need Redis and Qdrant. See [below](#the-backend-run) |
 | Types (`tsc --noEmit`) and lint (`eslint .`, and `ruff check .` in `backend/`) | No findings |
-| Clean install (`npm ci`), Vitest and production build | Passed with Node.js 20 in CI, and with Node.js 22 by hand |
+| Clean install (`npm ci`), Vitest and production build | Passed with Node.js 20 in CI, on the first commit of #31. The production build also passed by hand with Node.js 22 |
 | Known vulnerabilities (`npm audit`) | 0 |
-| Docker images, Compose, smoke tests | **Passed in CI**. What that covers is [below](#docker) |
+| Docker images, both stacks, upgrade from the version before | **Passed**, by hand and in CI. What that covers is [below](#docker) |
 | With a real model | By hand only. See [below](#with-a-real-model) |
 
 ## How the browser tests work
@@ -25,7 +24,7 @@ permissions, orchestration and approvals. Nothing inside startIN is replaced. On
 is scripted, in `frontend/e2e/stack.py`:
 
 - a model server that speaks Ollama's API and returns fixed answers,
-- a CRM that receives the notes that agents write,
+- a CRM that receives the notes that agents write, and can lose its answer or refuse,
 - a small vector database.
 
 So these tests show that the product works. They say nothing about the quality of a model's answers.
@@ -36,8 +35,21 @@ Every test also fails when the page logs an unexpected error.
 
 One test goes through them in order: the Command Center opens, an objective is sent, the backend
 creates an execution, the plan appears, agents get their tasks, activity is live, a tool asks for
-approval, the request is read in full, it is approved, the execution ends, the result is read, and it
-is in the history. It checks in the CRM that the note was written once, and only after the approval.
+approval and the execution waits, the request is read in full, it is approved, the same execution goes on
+and ends, the result is read, and it is in the history. It checks in the CRM that the note was written once, and only after the approval.
+
+### The governed backend
+
+| Case | Tests |
+|---|---|
+| An action whose answer is lost holds the execution. A person says that it happened, or that it did not. It is never sent again | 2 |
+| A suspended agent does nothing, not even what was approved before. After it is reinstated, new work reaches it | 1 |
+| The backend is killed while an execution waits. The decision made afterwards counts once | 1 |
+| The backend is killed in the middle of a task. The execution can be resumed | 1 |
+| A failed execution goes on without doing again what was done | 1 |
+| A credential in a tool call: the call is refused, and the value is not in the database | 1 |
+| The same request with the same key is one execution. Another request with that key is refused | 1 |
+| Another workspace finds nothing of this one, and can decide nothing in it | 1 |
 
 ### Everything else
 
@@ -46,8 +58,8 @@ is in the history. It checks in the CRM that the note was written once, and only
 | Denying a request, and going on without the tool | 1 |
 | Graph and timeline, and the three views on one execution | 2 |
 | Cancelling and resuming | 1 |
-| The same objective sent twice | 1 |
-| An answer that is lost after the backend took the objective | 1 |
+| The same objective sent twice by the interface | 1 |
+| An answer that is lost after the backend took the objective. Sending it again opens the execution that did start | 1 |
 | Two people deciding at the same time | 1 |
 | Expired approval | 1 |
 | Permission denied, in the interface and past it | 2 |
@@ -83,19 +95,30 @@ interface, found in that run and the later ones, and are fixed:
 | The second of two people who decided lost the message that somebody was faster | It stays |
 | A very fast double click on Execute could start two executions, when the first answer came between the two clicks | The second click is ignored until half a second after the answer. Approving, denying, cancelling and resuming also send one request at a time |
 
+The nine new tests and the ones that were changed found one more, between the interface and the
+governed backend:
+
+| Fault | Fix |
+|---|---|
+| A suspended agent was missing from the list of agents, so nobody could reinstate it in the interface | `GET /workspace` lists it, with `available: false` |
+
 ## What the automatic review found
+
+This is about #29.
 
 Proofline reviewed the pull request and raised four points. All four were right, and are fixed with tests
 that fail on the earlier code:
 
 | Fault | Fix |
 |---|---|
-| These documents said that sending again after a lost answer finds the same execution. The backend on `main` does not read the key for that. The tests only checked that the key was sent | The interface says that the execution may have started, and links to the list. The documents are corrected |
-| Before a resume, the warning left out held calls that somebody approved since, and calls that failed on the way | It names them, with the reason |
+| These documents said that sending again after a lost answer finds the same execution. The backend of that time did not read the key for that | The documents were corrected. Since #30 the backend reads the key, and a browser test checks it |
+| Before a resume, the warning left out held calls that somebody approved since, and calls that failed on the way | It named them. Since #30 the backend repeats no action that was done, so the warning is gone |
 | Changing the view during an upload forgot it, so the image could join the next objective | What is in progress belongs to the draft and not to the view |
 | Text written while an objective was being sent was lost | The field waits. What is chosen meanwhile stays for the next objective |
 
 ## With a real model
+
+**Before #30, and not again since.**
 
 The screenshots and recordings of the project were made in separate work, with this interface, the
 real backend and Qwen 2.5 running locally in Ollama. All ten pages and ten recorded flows worked,
@@ -111,37 +134,52 @@ found six more details, all fixed:
 
 ## The last browser run
 
-All 33 ran together after the fixes of the automatic review, and **all passed**. Before the review, the
-32 tests of that time also passed in one run.
+All 42 ran together and **all passed**, in 305 seconds. Nothing was skipped and nothing was tried twice.
+After that run one sentence on the page of a suspended agent changed. The tests of that page and the browser
+test of suspension passed again on it.
 
-The first full run on the finished code gave 31 passed and 1 failed: the double click described above, a
-real fault. After the fix it passed 12 times in a row. The repeated runs also showed a mistake in a test. The
-scripted Researcher worked for 0.6 seconds and the interface asks once per second, so it could go from
-waiting to done without being seen at work. It now works for two seconds in that test. A real task that
-short can be missed in the same way: the interface then shows it as done, which is true.
+## The same design as before
+
+The production builds of `main` at `f850de5` and of #31 ran side by side on the same backend and the same
+data. Twelve pages were photographed at the size of a desktop and of a phone. The 24 pairs differ in at
+most 0.012% of their pixels: a response time that is measured live, and the smoothing of letters in the top
+bar. Two pictures of the same build differ in the same way. No style, theme, image or package changed.
 
 ## Docker
 
-There is no Docker where this was built, so these ran on GitHub, on the pull request. CI built both
-images and started the development and the production stack. In the production stack it checked that
-the Control Center answers and opens its first page. **It did not sign in to it there**: every page
-behind the sign-in was tested outside Docker.
+Run by hand on a Docker daemon of its own, with real containers:
+
+| What | Result |
+|---|---|
+| Production stack: secrets in files, Redis and Qdrant with keys, health and readiness, a failing dependency, backup and restore, a damaged backup, graceful stop | Passed |
+| Development stack | Passed |
+| Upgrade from `cd0f09a` on the same volume: an old execution can be read, and a request opened before the upgrade is approved and acts once | Passed |
+| Sign-in through the interface in the production stack, the flags of its cookie, a sign-in from another site | Passed |
+| The backend killed with `SIGKILL` while an execution waits, then approved: the same execution ends, and the CRM has one note | Passed |
+| The interface restarted: the session goes on with the same `SESSION_SECRET` and is refused with another. A short secret stops it from starting | Passed |
+| No key, token or password in any container's log | Passed |
+
+**One difference from the Dockerfiles in the repository**: this machine reaches the internet through a proxy
+with its own certificate, so the images were built with one more line that trusts it. CI builds the unchanged
+files, and starts both stacks with them.
 
 ## The backend run
 
-The full suite runs in CI with a real Redis and Qdrant. By hand, before the pull request, it gave 1,739
-passed and 3 skipped, with 9 errors and 3 failures. None were in the code: text recognition packages
-were missing there, and the audit linked to a report that was not written yet. The new route has 11 tests
-of its own: roles, tenants, both sign-in modes, flags, and no secret in the answer.
+By hand, the full suite gave 2,172 passed and 3 skipped in 181 seconds. Two of the three need Redis and
+passed apart, on `main` at `fc5584a`, with a real one. The third needs Qdrant. CI runs all three with real
+services.
+
+The security audit of #30 added tests for what no test covered: credentials in the errors of tools, model
+providers and crashes, looked for in the whole database, and approvals of requests that do not say who asked.
 
 ## Not covered
 
+- Real Slack, a real external system, and a hosted model. A real local model only before #30.
 - Images in objectives: component tests only, not in the browser.
 - The shared-key sign-in: component and server tests only.
-- Suspending agents: written for a backend change that is not merged, never run against it.
 - Browsers other than Chromium, screen readers, and real phones. Sizes were emulated.
 - Load, many people at once, and long sessions.
-- The governance backend that is not merged. Run these tests again on top of it.
+- A server of its own, over HTTPS. The stacks ran on one machine.
 - CI does not run the browser tests yet.
 
 ## Run them

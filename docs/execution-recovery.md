@@ -207,7 +207,8 @@ sequenceDiagram
 
 Approving, rejecting or revoking a request that is no longer pending answers
 `409`. With `TOOL_APPROVAL_SECOND_PERSON=true`, whoever started or resumed the
-run cannot approve what it asks for (`403`). They can still reject or revoke it.
+run cannot approve what it asks for (`403`). They can still reject or revoke it. The
+same goes for a request made before an upgrade that does not say who asked.
 
 **An approval is not a permission.** It says that a person agrees with this one
 call. It never lets the agent do what it may not do at that moment.
@@ -264,6 +265,9 @@ known more often. Every 30 seconds the server also expires requests that nobody
 decided and goes on with runs whose calls are settled.
 
 ## Settling an action in doubt
+
+In the [Control Center](frontend.md#executions-that-wait), choose *Say what
+happened* on the action. With the API:
 
 1. `GET /api/v1/operations?status=needs_review` lists them, with the tool, the
    arguments, the run and the time.
@@ -387,4 +391,5 @@ nobody decided anything in the earlier one, the waiting runs still wait.
 - **Nothing is deleted automatically**: operations stay, and so does the progress
   of runs that failed. Deleting a conversation deletes the progress of its runs.
 - **Runs that a shutdown stopped do not tell their Slack thread.**
-- **No Control Center screen** lists operations yet. Use the API.
+- **The Control Center lists only the actions in doubt.** For every operation, with
+  each change of its state, use the API.

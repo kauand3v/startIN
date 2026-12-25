@@ -2,7 +2,7 @@
 
 Every badge in [README.md](../README.md) and [README.pt-BR.md](../README.pt-BR.md), where its value comes from and how it stays true. A badge that cannot be traced to a source is not used.
 
-Last verified on **24 December 2026**, against `main` at `cd0f09a` and pull request [#29](https://github.com/kauand3v/startIN/pull/29).
+Last verified on **25 December 2026**, against `main` at `f850de5`.
 
 - [Badges in use](#badges-in-use)
 - [How the values were verified](#how-the-values-were-verified)

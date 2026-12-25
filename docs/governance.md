@@ -189,7 +189,7 @@ What the request shows: the tool, its exact arguments, the agent, the run and ta
 
 - Through the API: keys with the `approver` or `admin` role.
 - Through Slack buttons: the users in `SLACK_APPROVER_IDS`.
-- With `TOOL_APPROVAL_SECOND_PERSON=true`, not whoever started or resumed the run (`403`). They can still reject or revoke. It needs `AUTH_MODE=api_keys`, and is off by default.
+- With `TOOL_APPROVAL_SECOND_PERSON=true`, not whoever started or resumed the run (`403`). They can still reject or revoke. A request made before this was recorded does not say who asked, and cannot be approved either. It needs `AUTH_MODE=api_keys`, and is off by default.
 
 **What approving does.** It says that a person agrees with this one call. It is not a permission. Right before the call is sent, [every check is made again](execution-recovery.md#what-is-checked-when-the-action-happens): the grant, the agent, the tenant, the key that asked for the run, the tool's configuration, the schema and the Guardian. If one of them says no, the approval ends `failed` with the reason and nothing is sent. The decision is a compare-and-set on the stored status, so two people pressing approve at the same time send the call once. The second one gets `409`.
 

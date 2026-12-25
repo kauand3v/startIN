@@ -1,6 +1,6 @@
 # Roadmap
 
-What is done, what is being built and what may come. Last reviewed on **25 December 2026** against `main` at `fc5584a` and pull request [#29](https://github.com/kauand3v/startIN/pull/29). Changes already made are in the [changelog](../CHANGELOG.md).
+What is done, what is being built and what may come. Last reviewed on **25 December 2026** against `main` at `f850de5` and pull request [#31](https://github.com/kauand3v/startIN/pull/31). Changes already made are in the [changelog](../CHANGELOG.md).
 
 Planned items are intentions, not promises, and have no dates.
 
@@ -64,7 +64,7 @@ Planned items are intentions, not promises, and have no dates.
 | Mandatory approval in runs that involve images | **Completed** | |
 | Registry of agents with owner, version, permissions, expiry and suspension | **Completed** | [Agent governance](agent-governance.md). Optional, a file read at startup |
 | Revoking an open approval, and a second person for approvals | **Completed** | The second person is off by default, and cannot tell that a key and a Slack account are one person |
-| Screens to suspend an agent and to settle actions in doubt | **Planned** | Through the API today, and the command line for agents |
+| Suspending an agent and settling actions in doubt in the Control Center | **Completed** | [Executions that wait](frontend.md#executions-that-wait) |
 | Reviewer reads the text found in images | **Under investigation** | Design approved as optional, [step 4](multimodal-guardian-reviewer.md). Not started. |
 | Approval by several people, or by amount | **Under investigation** | |
 | Budgets that stop spending | **Planned** | Cost is recorded and not capped. Tokens per run can be capped. |

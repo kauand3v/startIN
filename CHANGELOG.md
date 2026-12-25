@@ -63,6 +63,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 
 - Control Center with the health of the backend, through a server-side proxy. ([#5])
 - Control Center to work in: write objectives, follow the agents, decide approvals, search documents, read the history, the audit log, use and cost. Sign-in with an API key, kept in an encrypted cookie. ([#29])
+- In the Control Center: what an execution waits for, a place to say what became of an action in doubt, and reinstating a suspended agent. ([#31])
+- `available` for each agent in `GET /api/v1/workspace`, which now also lists suspended agents. ([#31])
 - `GET /api/v1/workspace`, which tells a client its role, the features, the limits, the agents and the providers. ([#29])
 
 **Developer experience**
@@ -96,6 +98,8 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 ### Security
 
 - An approved call is checked again right before it is sent, also against the agent's suspension and expiry, the key that asked for the run, and changes of the tool's configuration since the request. ([#30])
+- Credentials that a model provider or a crash repeats in its error text are removed before the error is stored with the run and shown. ([#31])
+- With `TOOL_APPROVAL_SECOND_PERSON`, a request that does not say who asked for it can be rejected or revoked, and no longer approved. That concerns requests made before [#30]. ([#31])
 - API keys bound to one tenant, stored as hashes, with expiry and revocation. The shared development key is refused in production. ([#11])
 - Runs, documents, conversations, approvals and audit events are isolated per tenant. ([#11])
 - Secrets can be read from files, and are redacted from logs. ([#11])
@@ -169,3 +173,4 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#28]: https://github.com/kauand3v/startIN/pull/28
 [#29]: https://github.com/kauand3v/startIN/pull/29
 [#30]: https://github.com/kauand3v/startIN/pull/30
+[#31]: https://github.com/kauand3v/startIN/pull/31
