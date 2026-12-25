@@ -14,6 +14,10 @@ first: if that fails, the conversation is kept and the request answers
 While ``ATTACHMENTS_ENABLED`` is off there is no attachment service: only
 the conversation is deleted, and the next startup deletes its attachments
 (:mod:`app.multimodal.reconciliation`).
+
+The saved progress of its runs (:class:`app.agents.TaskCheckpoint`), which
+quotes the conversation, goes with it, or once they finish. The runs
+themselves are kept.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from app.api.deps import (
 )
 from app.memory import Conversation, ConversationMessage, ConversationStore
 from app.multimodal import MediaUnavailableError
+from app.orchestration import Orchestrator
 from app.security import AuditLog, Permission
 
 logger = logging.getLogger(__name__)
@@ -119,6 +124,9 @@ async def delete_conversation(
     await _delete_attachments(request, audit, principal.id, tenant_id, conversation_id)
     if not store.delete(tenant_id, conversation_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "conversation not found")
+    orchestrator: Orchestrator | None = getattr(request.app.state, "orchestrator", None)
+    if orchestrator is not None:
+        orchestrator.conversation_deleted(tenant_id, conversation_id)
     audit.record(
         "conversation.deleted",
         actor=principal.id,

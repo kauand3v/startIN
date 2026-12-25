@@ -32,7 +32,7 @@ flowchart TB
         ORCH["Orchestrator<br/>plan, dispatch, aggregate, review"]:::core
         AG["Agents"]:::agent
         GRD["Guardian<br/>rules, no model"]:::guard
-        TL["Tool executor<br/>grants, schemas, approvals"]:::guard
+        TL["Tool executor<br/>grants, agent policy, schemas,<br/>approvals, journal of actions"]:::guard
         KN["Knowledge service<br/>ingestion, retrieval"]:::core
         MR["Model router<br/>routes, fallback, breakers"]:::core
         MM["Multimodal, off by default<br/>audio, images, consent"]:::core
@@ -76,6 +76,7 @@ flowchart TB
     TL --> SBX
     MM --> FS
     ORCH --> SQL
+    TL --> SQL
 
     classDef core fill:#111214,stroke:#B7F36B,color:#E9E7DF
     classDef agent fill:#B7F36B,stroke:#111214,color:#111214
@@ -94,12 +95,13 @@ Slack requests do not carry an API key. Each one is verified against the Slack s
 |---|---|---|
 | Application factory | `app/main.py` | Builds the app and its services from the feature flags, mounts only the routers whose feature is on, manages startup and draining. |
 | API layer | `app/api/` | Routers, authentication and tenant dependencies, one declared permission per route (`deps.py`). |
-| Orchestration | `app/orchestration/` | Planner, plan validation, the run engine, run and task state with checked transitions. |
+| Orchestration | `app/orchestration/` | Planner, plan validation, the run engine, run and task state with checked transitions, and the housekeeping that expires approvals and goes on with settled runs. |
 | Agents | `app/agents/` | The agent interface, the specialists, the Researcher with retrieval, the Browser agent, the Reviewer, the Guardian and the registry. |
 | Model layer | `app/core/llm/` | Provider adapters, neutral chat and tool types, routing, fallback, circuit breakers, embeddings, prices, vision capabilities. |
 | Knowledge | `app/knowledge/` | PDF extraction, chunking, vector store, background ingestion, retrieval, citation numbering. |
-| Memory | `app/memory/` | Conversations and persisted runs. |
-| Tools | `app/tools/` | Registry, tools file, grants, approval policy, executor, approvals, REST connectors, the sandbox tool. |
+| Memory | `app/memory/` | Conversations, persisted runs and the saved progress of their tasks. |
+| Tools | `app/tools/` | Registry, tools file, grants, approval policy, executor, approvals, the journal of operations, REST connectors, the sandbox tool. |
+| Agent governance | `app/governance/` | The agent registry, suspensions, and the policy that is checked before tasks and tool calls. |
 | Integrations | `app/integrations/slack/` | Slack client, tools, mentions, approval buttons, signature verification. |
 | Security | `app/security/` | API keys, roles, tenant permissions, audit log, secrets, code sandbox, operator command line. |
 | Observability | `app/observability/` | Request middleware, traces, Prometheus metrics, token and cost ledger. |
@@ -111,7 +113,7 @@ Slack requests do not carry an API key. Each one is verified against the Slack s
 
 ## Life of a request
 
-A run is asynchronous. The API answers `202 Accepted` as soon as the run is admitted, and the client polls until it reaches a final status.
+A run is asynchronous. The API answers `202 Accepted` as soon as the run is admitted, and the client polls until it reaches a final status, or `waiting` when a person has to act.
 
 ```mermaid
 sequenceDiagram
@@ -135,6 +137,12 @@ sequenceDiagram
     P-->>O: validated tasks and dependencies
     par tasks whose dependencies succeeded
         O->>S: task, results it depends on
+        opt a tool call needs a person
+            S-->>O: saved progress, the task waits
+            C->>A: POST /api/v1/approvals/{id}/approve
+            A->>O: the call is settled
+            O->>S: go on from that call
+        end
         S-->>O: output, citations, tool calls
         O->>G: is the output clean?
     end
@@ -150,9 +158,9 @@ The request id appears in the response (`X-Request-ID`), in every log line the r
 
 **Startup is strict.** A flag without the flags it needs, a model route for an unknown agent, a provider without its key, a tools file with an invalid schema, a grant that matches no tool, or a tenant permissions file with an unknown agent stops the backend with a message. Nothing waits to fail on the first request.
 
-At startup the backend also repairs state a stopped process left behind. Runs, documents and approvals that were in progress are marked failed, and attachments of deleted conversations are removed.
+At startup the backend also repairs state a stopped process left behind. Runs and documents that were being worked on are marked failed. An action that was being sent becomes one in doubt, which is sent again only when [its service recognises repeats](execution-recovery.md#when-an-action-is-sent-again). An approved call that had not started runs, after every check. Runs that waited for a person still wait, and go on if their calls were settled. Attachments of deleted conversations are removed.
 
-**Shutdown drains.** From the stop signal on, `/ready` answers `draining` and new runs and uploads are refused with `503`. Work in progress gets `SHUTDOWN_GRACE_SECONDS` (20 by default) to finish. What is left is cancelled and can be resumed later.
+**Shutdown drains.** From the stop signal on, `/ready` answers `draining` and new runs and uploads are refused with `503`. Work in progress gets `SHUTDOWN_GRACE_SECONDS` (20 by default) to finish. What is left is stopped, is marked `failed` at the next start, and can then be resumed. Waiting runs keep waiting.
 
 | Endpoint | Answers | Use it for |
 |---|---|---|
@@ -163,7 +171,7 @@ At startup the backend also repairs state a stopped process left behind. Runs, d
 
 | Store | Technology | What it holds | Lifetime |
 |---|---|---|---|
-| **System of record** | SQLite in WAL mode, at `SQLITE_PATH` | API key hashes, audit events, usage and cost, approvals, the document registry, conversations, runs. With multimodal on: consents, media usage, attachment metadata. | Durable. Back it up with `python -m app.core.backup`. |
+| **System of record** | SQLite in WAL mode, at `SQLITE_PATH` | API key hashes, audit events, usage and cost, approvals, the journal of operations, agent suspensions and definitions, the document registry, conversations, runs and the progress of their tasks. With multimodal on: consents, media usage, attachment metadata. | Durable. Back it up with `python -m app.core.backup`. |
 | **Vectors** | Qdrant, over REST | One collection for all tenants. Each point holds the tenant, document, file name, page, text and embedding model. | Rebuilt by uploading the documents again. |
 | **Cache** | Redis or process memory | Embeddings (7 days) and, when enabled, complete chat answers. | Disposable. Redis writes nothing to disk in either Compose stack. |
 | **Attachments** | Files in `ATTACHMENTS_DIR/<tenant>/<id>` | Sanitised copies of uploaded images. | `ATTACHMENTS_RETENTION_DAYS` (7). Not part of the SQLite backup. |
@@ -172,7 +180,7 @@ At startup the backend also repairs state a stopped process left behind. Runs, d
 
 Each store creates its own tables when its feature is first used. There is no migration tool. PostgreSQL is started by the development stack and **is not used by the backend**.
 
-**Retention.** Image attachments are the only data with an automatic expiry. Conversations, documents and attachments can be deleted through the API. Runs, audit events and usage records cannot.
+**Retention.** Image attachments are the only data with an automatic expiry. Conversations, documents and attachments can be deleted through the API. Runs, operations, audit events and usage records cannot.
 
 ## Technology
 
@@ -199,6 +207,7 @@ startIN/
 │   ├── tests/                  pytest suite, with end-to-end tests on a real server
 │   ├── benchmarks/ocr/         Comparison of OCR engines. Not shipped.
 │   ├── tools.example.json      Example connectors, grants and approval rules
+│   ├── agents.example.json     Example agent registry
 │   └── tenants.example.json    Example tenant permissions
 ├── frontend/                   Control Center (Next.js)
 ├── infrastructure/compose/     Development and production stacks, smoke tests
@@ -217,6 +226,7 @@ Start reading the code here:
 | `backend/app/main.py` | Exactly which services exist for a given configuration. |
 | `backend/app/orchestration/engine.py` | The run engine. |
 | `backend/app/tools/executor.py` | The boundary every tool call crosses. |
+| `backend/app/tools/operations.py` | The journal that keeps an action from being sent twice. |
 | `backend/app/agents/guardian.py` | Policy and credential rules. |
 | `backend/app/api/deps.py` | Where identity, tenant and permission are enforced. |
 
@@ -227,7 +237,8 @@ Start reading the code here:
 | One process | Orchestration, cancellation and limits stay simple and testable without a queue. | One backend per database. No horizontal scaling. |
 | SQLite as the system of record | No service to operate, and online backups. | One writer. Several replicas need PostgreSQL, which is planned. |
 | Rule-based Guardian | A prompt cannot argue with a regular expression. | It finds patterns, not intentions. |
-| Runs never wait for a person | An open approval cannot hold agent slots or time a run out. | The run does not continue after the decision. |
+| A waiting run is stored, not kept running | An open approval holds no agent slot and cannot time a run out, and the wait survives a restart. | The progress of a task, with its messages, is written to the database at each tool call. |
+| At most once for actions | Nobody can know whether an unanswered request took effect, and repeating a payment or a message is worse than asking. | A person has to settle the actions in doubt. |
 | Providers called over plain HTTP | One neutral contract and a small dependency set. | Provider features are added by hand. |
 | No fallback between embedding models | Vectors of two models are not comparable. | If the embedding model fails, the operation fails. |
 | Python router instead of the Go gateway prototype | The prototype had 11 reproduced defects and little to gain. | See the [evaluation](go-gateway-evaluation.md). |

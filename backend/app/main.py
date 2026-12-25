@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from app.api.router import api_router
 from app.api.routes import (
+    agents,
     attachments,
     audio,
     audit,
@@ -31,6 +32,7 @@ from app.core.config import Settings, get_settings
 from app.core.lifecycle import ReadinessCheck, stop_accepting_on_signal
 from app.core.llm import ModelRouter
 from app.core.logging import configure_logging
+from app.governance import AgentGovernance
 from app.integrations.slack import SlackIntegration
 from app.knowledge import KnowledgeService
 from app.memory import ConversationStore
@@ -38,7 +40,7 @@ from app.multimodal import AttachmentMaintenance, MultimodalRuntime, install_err
 from app.observability.metrics import Metrics
 from app.observability.middleware import RequestContextMiddleware
 from app.observability.usage import UsageMeter
-from app.orchestration import Orchestrator
+from app.orchestration import Housekeeping, Orchestrator
 from app.security import APIKeyStore, AuditLog, Authenticator
 from app.tools import Tooling
 
@@ -65,6 +67,8 @@ class Services:
     audit: AuditLog | None = None
     #: Token consumption and cost of every model call (GET /api/v1/usage).
     usage: UsageMeter | None = None
+    #: Which agents may work, and suspending them (/api/v1/agents).
+    governance: AgentGovernance | None = None
     #: Waits up to the given seconds for runs and ingestions in progress
     #: (Phase 6: graceful shutdown); called before ``close``.
     drain: Callable[[float], Awaitable[None]] | None = None
@@ -83,6 +87,8 @@ class Services:
     #: The model router, read by GET /api/v1/workspace (which models serve
     #: which agent, and whether they answer).
     models: ModelRouter | None = None
+    #: Expires approvals and takes up what waited. Started with the app.
+    housekeeping: Housekeeping | None = None
 
 
 ServicesFactory = Callable[[Settings], Services]
@@ -97,6 +103,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     from app.core.llm import LLMSettings, build_embedder, build_router, circuit_logger
     from app.core.llm.circuit import CircuitBreakers
     from app.core.llm.pricing import PriceTable
+    from app.governance import AgentDefinitions, SQLiteGovernanceStore
     from app.integrations.slack import (
         SlackApprovalNotifier,
         SlackClient,
@@ -123,7 +130,13 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     from app.orchestration import OrchestrationSettings, build_orchestrator
     from app.security import SandboxSettings, SQLiteAuditStore
     from app.security.tenants import TenantPermissions
-    from app.tools import SQLiteApprovalStore, ToolsConfig, ToolsSettings, build_tooling
+    from app.tools import (
+        OperationJournal,
+        SQLiteApprovalStore,
+        ToolsConfig,
+        ToolsSettings,
+        build_tooling,
+    )
     from app.tools.sandbox import sandbox_tools
 
     slack_settings = SlackSettings.from_env()
@@ -139,11 +152,17 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             "(the tenant the Slack workspace belongs to)"
         )
     tenant_permissions = TenantPermissions.from_env()
+    agent_definitions = AgentDefinitions.from_env()
     prices = PriceTable.from_env()
     tools_config = tools_settings = None
     if settings.tools_enabled:
         tools_settings = ToolsSettings.from_env()
         tools_config = ToolsConfig.load(tools_settings.config_path)
+        if tools_settings.approval_second_person and settings.auth_mode != "api_keys":
+            raise ValueError(
+                "TOOL_APPROVAL_SECOND_PERSON requires AUTH_MODE=api_keys: the shared key does "
+                "not say who started a run or who approves"
+            )
 
     llm_settings = LLMSettings.from_env()
     cache_settings = CacheSettings.from_env()
@@ -176,6 +195,12 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
     api_keys = APIKeyStore(db)
     usage_meter = UsageMeter(prices, SQLiteUsageStore(db), metrics=metrics)
     router.usage = usage_meter
+    governance = AgentGovernance(
+        SQLiteGovernanceStore(db),
+        agent_definitions,
+        environment=settings.environment,
+        audit=audit_log,
+    )
 
     conversation_store = run_store = None
     if settings.memory_enabled:
@@ -232,8 +257,12 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
             notifier=notifier,
             audit=audit_log,
             metrics=metrics,
+            operations=OperationJournal(db),
         )
-        tooling.approvals.recover()
+        tooling.executor.requester_check = api_keys.refused
+        # What the last process left half done: first the actions, then the
+        # approvals that ran them, then (below) the runs that waited for them.
+        tooling.executor.recover()
 
     orchestrator = build_orchestrator(
         router,
@@ -248,6 +277,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         metrics=metrics,
         tenant_permissions=tenant_permissions,
         usage_meter=usage_meter,
+        governance=governance,
     )
     unknown_routes = sorted(set(llm_settings.routes) - set(orchestrator.model_routes()))
     if unknown_routes:
@@ -261,6 +291,15 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         )
         if tooling is not None:
             tooling.executor.tenant_permissions = tenant_permissions
+    governance.register(
+        orchestrator.agents.names(),
+        tooling.registry if tooling else None,
+        tooling.executor.permissions if tooling else None,
+    )
+    if tooling is not None:
+        tooling.executor.agent_policy = governance
+    orchestrator.recover()
+    housekeeping = Housekeeping(orchestrator)
 
     multimodal = None
     attachments_dir = Path(settings.sqlite_path).resolve().parent / "attachments"
@@ -365,6 +404,7 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         )
 
     async def close() -> None:
+        await housekeeping.aclose()
         await orchestrator.aclose()
         if knowledge_service is not None:
             await knowledge_service.aclose()
@@ -422,12 +462,14 @@ def default_services(settings: Settings, metrics: Metrics | None = None) -> Serv
         api_keys=api_keys,
         audit=audit_log,
         usage=usage_meter,
+        governance=governance,
         drain=drain,
         stop_accepting=stop_accepting,
         checks=checks,
         multimodal=multimodal,
         attachment_maintenance=attachment_maintenance,
         models=router,
+        housekeeping=housekeeping,
     )
 
 
@@ -474,6 +516,7 @@ def create_app(
             raise
         app.state.audit = services.audit or AuditLog()
         app.state.usage = services.usage
+        app.state.governance = services.governance
         app.state.orchestrator = services.orchestrator
         app.state.conversations = services.conversations
         app.state.knowledge = services.knowledge
@@ -486,6 +529,8 @@ def create_app(
         app.state.attachment_maintenance = services.attachment_maintenance
         if services.attachment_maintenance is not None:
             services.attachment_maintenance.start()
+        if services.housekeeping is not None:
+            services.housekeeping.start()
         app.state.readiness_checks = services.checks
         app.state.started = True
         try:
@@ -511,6 +556,7 @@ def create_app(
         app.include_router(metrics_routes.router)
     if settings.runs_api_enabled:
         app.include_router(runs.router)
+        app.include_router(agents.router)
         app.include_router(audit.router)
         app.include_router(usage.router)
         app.include_router(workspace.router)

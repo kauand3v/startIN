@@ -58,4 +58,9 @@ checking the signature.
   approval requests are posted to and decided in Slack. With
   `AUTH_MODE=api_keys` it is required for mentions and approval buttons.
   Without it, runs have no tenant. Slack users are not mapped to API keys or
-  roles; every decision is in the audit log as `slack:<user id>`.
+  roles; every decision is in the audit log as `slack:<user id>`. So
+  `TOOL_APPROVAL_SECOND_PERSON` cannot tell that a Slack user and an API key are
+  the same person.
+- A run started by a mention that needs an approval says so in its thread, and
+  posts its result there once the request is decided, also after a restart. A
+  run that a shutdown interrupted does not tell its thread.

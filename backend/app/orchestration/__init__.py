@@ -10,6 +10,7 @@ See :mod:`app.orchestration.engine` for the lifecycle of a run.
 
 from .config import OrchestrationSettings
 from .engine import ConversationMemory, Orchestrator, aggregate, build_orchestrator
+from .housekeeping import Housekeeping
 from .images import (
     AttachmentUnavailableError,
     ImageHistoryError,
@@ -28,11 +29,13 @@ from .state import (
     RunStore,
     TaskState,
     TaskStatus,
+    Wait,
 )
 
 __all__ = [
     "AttachmentUnavailableError",
     "ConversationMemory",
+    "Housekeeping",
     "ImageHistoryError",
     "ImageScreeningError",
     "ImageInputError",
@@ -52,6 +55,7 @@ __all__ = [
     "RunStore",
     "TaskState",
     "TaskStatus",
+    "Wait",
     "aggregate",
     "build_orchestrator",
 ]

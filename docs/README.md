@@ -25,8 +25,10 @@ These pages describe `main`. The project is pre-alpha, and nothing here describe
 | [Architecture](architecture.md) | Which processes, packages and stores there are, and how a request travels through them |
 | [Agent system](agent-system.md) | Who the agents are, what each receives and how they interact |
 | [Orchestration](orchestration.md) | How an objective becomes a plan, tasks, a result and a verdict |
-| [Execution engine](execution-engine.md) | Limits, failures, retries, cancel, resume and restarts |
+| [Execution engine](execution-engine.md) | Limits, failures, retries, waiting, cancel, resume and restarts |
 | [Governance](governance.md) | Tools, grants, approvals, the Guardian, roles and the audit log |
+| [Agent governance](agent-governance.md) | Who answers for each agent, what it may do and until when, and how to suspend it |
+| [Execution, approvals and recovery](execution-recovery.md) | What happens to an action: when it may be sent again, how a run waits and goes on, and what is guaranteed |
 | [Knowledge and memory](knowledge-memory.md) | Documents, search, citations, conversations and what is stored |
 | [Model providers](providers.md) | Which providers, one route per agent, fallback and cost |
 | [Multimodal](multimodal.md) | Audio transcription and images, with their consent and safeguards. Off by default |

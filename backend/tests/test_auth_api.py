@@ -80,11 +80,11 @@ def bearer(issued) -> dict[str, str]:
     return {"Authorization": f"Bearer {issued.token}"}
 
 
-def wait(client, run_id, headers):
+def wait(client, run_id, headers, statuses=("completed", "failed")):
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         body = client.get(f"/api/v1/runs/{run_id}", headers=headers).json()
-        if body["status"] in ("completed", "failed"):
+        if body["status"] in statuses:
             return body
         time.sleep(0.01)
     raise AssertionError("run did not finish")

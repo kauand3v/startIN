@@ -2,7 +2,9 @@
 
 Mounted with the runs API. ``GET /api/v1/usage`` sums the tenant's model
 calls (chat and embeddings: runs, document uploads and searches) between
-``since`` and ``until``, grouped by ``model`` (default), ``day`` or ``run``.
+``since`` and ``until``, grouped by ``model`` (default), ``day``, ``run`` or
+``agent`` (with ``planner`` and ``reviewer`` for the platform's own calls, and
+``-`` for calls no agent made and for those recorded before agents were).
 Costs come from ``LLM_PRICES`` (see :mod:`app.core.llm.pricing`); calls of
 models without a price count their tokens and are reported in
 ``unpriced_calls``. Needs the ``usage:read`` permission (the ``admin``

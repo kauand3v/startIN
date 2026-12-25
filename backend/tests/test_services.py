@@ -52,6 +52,7 @@ def clean_env(monkeypatch):
         "RUN_MAX_TOKENS",
         "TRACE_MAX_SPANS",
         "TENANT_PERMISSIONS_PATH",
+        "AGENT_REGISTRY_PATH",
         "LLM_PRICES",
         "LLM_PRICE_CURRENCY",
     ):
@@ -246,4 +247,60 @@ def test_the_example_tenants_file_fits_the_example_tools_file(tmp_path, monkeypa
     add_note = services.tooling.registry.get("crm.add_note")
     assert executor.serves(add_note, "acme") and not executor.serves(add_note, "globex")
     assert not executor.serves(add_note, "initech")  # default: no tools
+    asyncio.run(services.close())
+
+
+def test_the_example_agent_registry_fits_the_example_tools_file(tmp_path, monkeypatch):
+    example = Path(__file__).resolve().parents[1] / "agents.example.json"
+    monkeypatch.setenv("TOOLS_CONFIG_PATH", str(EXAMPLE_TOOLS))
+    monkeypatch.setenv("CRM_API_TOKEN", "crm-token")
+    monkeypatch.setenv("SANDBOX_ENABLED", "false")
+    monkeypatch.setenv("AGENT_REGISTRY_PATH", str(example))
+
+    services = default_services(settings(tmp_path, tools_enabled=True))
+
+    policy = services.governance
+    assert services.orchestrator.governance is policy
+    assert services.tooling.executor.agent_policy is policy
+    assert services.orchestrator.agents_for("acme") == ["analyst", "creative", "researcher"]
+    offered = {
+        name: [t.name for t in services.orchestrator.agents.get(name).toolbox.tools_for("acme")]
+        for name in ("analyst", "researcher")
+    }
+    assert offered == {
+        "analyst": ["crm.add_note", "crm.find_contacts"],
+        "researcher": ["crm.find_contacts"],
+    }
+    assert len(policy.store.revisions()) == 3
+    asyncio.run(services.close())
+
+
+def test_a_mistake_in_the_agent_registry_stops_startup(tmp_path, monkeypatch):
+    path = tmp_path / "agents.json"
+    monkeypatch.setenv("AGENT_REGISTRY_PATH", str(path))
+    with pytest.raises(ValueError, match="AGENT_REGISTRY_PATH: file not found"):
+        default_services(settings(tmp_path))
+
+    agent = {
+        "version": "1",
+        "owner": "o",
+        "organization": "org",
+        "purpose": "p",
+        "environments": ["production"],
+    }
+    path.write_text(json.dumps({"agents": {"accountant": agent}}))
+    with pytest.raises(ValueError, match="unknown agent 'accountant'"):
+        default_services(settings(tmp_path))
+
+    # Not a mistake: this file also serves production, and here nobody works.
+    path.write_text(json.dumps({"agents": {"analyst": agent}}))
+    services = default_services(settings(tmp_path))
+    assert services.orchestrator.agents_for("acme") == []
+    asyncio.run(services.close())
+
+
+def test_without_an_agent_registry_every_agent_works_as_before(tmp_path):
+    services = default_services(settings(tmp_path))
+    assert not services.governance.enforced
+    assert services.orchestrator.agents_for("acme") == services.orchestrator.agents.names()
     asyncio.run(services.close())

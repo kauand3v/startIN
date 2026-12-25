@@ -72,7 +72,7 @@ Whoever signs in to the [Control Center](frontend.md#sign-in) hands it their API
 
 ## Tenant isolation
 
-- Each run, trace, conversation, document, approval, attachment, consent, audit event and usage record belongs to a tenant. Reading another tenant's answers `404` or leaves it out of the list.
+- Each run, trace, conversation, document, approval, operation, attachment, consent, audit event and usage record belongs to a tenant. Reading another tenant's answers `404` or leaves it out of the list.
 - Vector searches filter on the tenant, and results are checked again in code.
 - Slack tools belong to `SLACK_TENANT_ID` and are invisible to the runs of others.
 - Cache keys include the tenant.
@@ -132,6 +132,9 @@ CI starts this stack and checks it with `prod-smoke-test.sh`. It has not been th
 - [ ] `/docs` and `/openapi.json` blocked in the proxy, if you do not want the schema public.
 - [ ] A tenants file with a restrictive `default`.
 - [ ] No `requires_approval: false` on a write that you would not let run at 3 in the morning.
+- [ ] `TOOL_APPROVAL_SECOND_PERSON=true`, if nobody should approve what they asked for themselves.
+- [ ] An [agent registry](agent-governance.md), if somebody has to answer for each agent.
+- [ ] An alert on `koreai_operations_in_doubt_total`. Each one needs a person.
 - [ ] `RUN_MAX_TOKENS` and `RUNS_MAX_ACTIVE_PER_TENANT` set.
 - [ ] `koreai.audit` log lines shipped somewhere the server cannot change.
 - [ ] Backups copied off the host, and a [restore](deployment.md#restoring) tried once.
@@ -146,8 +149,8 @@ CI starts this stack and checks it with `prod-smoke-test.sh`. It has not been th
 - **The Reviewer does not see images.**
 - **Data at rest is not encrypted** by startIN. Use disk encryption.
 - **Runs, audit events and usage** have no retention limit and cannot be deleted through the API.
-- **Resuming a run can repeat an action** that had already reached another system. See [Resume](execution-engine.md#resume).
+- **Actions are sent at most once, not exactly once.** When a connection drops at the wrong moment, a person has to find out what happened. See [What is guaranteed](execution-recovery.md#what-is-guaranteed).
 - **Requests are not rate limited**, sign-in attempts included. Work in progress is.
 - **A copied session cookie** of the Control Center works for up to 12 hours, or until its key is revoked.
-- **Slack users** are not linked to API keys or roles.
+- **Slack users** are not linked to API keys or roles, so the rule that asks for a second person cannot tell that a key and a Slack account are the same one.
 - **`/docs` and `/openapi.json`** need no key, in production too.

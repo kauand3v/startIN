@@ -22,7 +22,7 @@ def _cut(text: str, limit: int) -> str:
 
 
 def run_reply(run: Run) -> str:
-    """The thread reply when a run started from Slack finishes."""
+    """The thread reply when a run started from Slack finishes, or pauses."""
     if run.status is RunStatus.COMPLETED:
         lines = [escape(_cut(run.output or "", MAX_OUTPUT_CHARS))]
         if run.citations:
@@ -33,6 +33,13 @@ def run_reply(run: Run) -> str:
         if run.review is not None and not run.review.verdict.approved:
             lines.append(
                 f"_Reviewer: not approved. {escape(_cut(run.review.verdict.summary, 300))}_"
+            )
+    elif run.status is RunStatus.WAITING:
+        lines = ["Paused: I need a person before I can go on."]
+        if doubtful := sum(1 for wait in run.waiting_for if wait.reason == "review"):
+            lines.append(
+                f"_{doubtful} action{'s' if doubtful > 1 else ''} may or may not have happened: "
+                "someone must check and record it._"
             )
     elif run.status is RunStatus.CANCELLED:
         lines = [f"Run stopped: {escape(_cut(run.error or 'cancelled', MAX_ERROR_CHARS))}"]
@@ -127,10 +134,19 @@ def approval_outcome(approval: Approval) -> str:
         return f":white_check_mark: Approved by {_decider(approval)} and executed."
     if status is ApprovalStatus.FAILED:
         error = escape(_cut(approval.error or "unknown error", MAX_ERROR_CHARS))
+        if approval.outcome_unknown:
+            return (
+                f":warning: Approved by {_decider(approval)}. Nobody can tell whether it was "
+                f"done, and it will not be sent again: {error}. Check, then record what you "
+                f"found on operation `{approval.operation_id}`."
+            )
         return f":warning: Approved by {_decider(approval)}, but the call failed: {error}"
     if status is ApprovalStatus.REJECTED:
         reason = f" Reason: {escape(_cut(approval.reason, 300))}" if approval.reason else ""
         return f":no_entry_sign: Rejected by {_decider(approval)}.{reason}"
+    if status is ApprovalStatus.REVOKED:
+        reason = f" Reason: {escape(_cut(approval.reason, 300))}" if approval.reason else ""
+        return f":no_entry_sign: Withdrawn. Nothing was done.{reason}"
     if status is ApprovalStatus.EXPIRED:
         return ":hourglass: Expired without a decision. Nothing was done."
     if status is ApprovalStatus.APPROVED:

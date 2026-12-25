@@ -25,6 +25,21 @@ What a model controls, and what it does not:
   Credentials are only sent over ``https`` unless ``allow_insecure_http``.
 - Redirects are not followed, responses are capped at
   ``max_response_bytes`` and each request has a timeout.
+
+Whether a call that failed did something anyway
+(:class:`~app.tools.base.Effect`), for operations that can write:
+
+- **no**: the request could not be built, the host was refused, no connection
+  was made, or the service answered with a client error (4xx): HTTP says it
+  did not carry out the request, and this takes its word for it;
+- **yes**: it answered with success, but with more than can be read;
+- **unknown**: everything else. No answer, a connection lost halfway, a
+  redirect (many services answer a form with one once it was accepted), 408
+  and every server error (5xx).
+
+An operation whose service supports idempotency keys can say so
+(``idempotency``): the key of the action is then sent with it, and only then
+can an action with an unknown outcome be sent again.
 """
 
 from __future__ import annotations
@@ -44,6 +59,7 @@ from app.security.secrets import read_secret
 
 from .base import (
     NAME_PART_PATTERN,
+    Effect,
     ReadRisk,
     Tool,
     ToolAccess,
@@ -64,6 +80,8 @@ _ERROR_EXCERPT = 300
 RESERVED_CONNECTORS = {"slack", "sandbox"}
 
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+_NO_EFFECT = Effect.NONE
 
 
 class RestAuth(BaseModel):
@@ -99,6 +117,34 @@ class RestAuth(BaseModel):
         return self
 
 
+class RestIdempotency(BaseModel):
+    """How the service recognises a request it already received.
+
+    Only declare it when the service documents it: the platform sends an
+    action again, with the same key, when it cannot tell whether it happened,
+    and trusts the service not to do it twice. ``quoted`` sends the key as the
+    quoted string of the IETF draft of the ``Idempotency-Key`` header; most
+    services that had such a header before the draft take it bare.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    header: str = "Idempotency-Key"
+    #: How long the service remembers a key, as it documents.
+    valid_for_seconds: float = Field(gt=0, le=30 * 86_400)
+    quoted: bool = False
+
+    @field_validator("header")
+    @classmethod
+    def _header(cls, value: str) -> str:
+        if not _HEADER_NAME.fullmatch(value) or value.lower() in _RESERVED_HEADERS:
+            raise ValueError(f"header {value!r} cannot carry an idempotency key")
+        return value
+
+    def headers(self, key: str) -> dict[str, str]:
+        return {self.header: f'"{key}"' if self.quoted else key}
+
+
 class RestOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -112,6 +158,8 @@ class RestOperation(BaseModel):
     #: ``sensitive`` (private data). Without it the operation is unclassified:
     #: like a sensitive read, it needs approval in runs with images.
     read_risk: ReadRisk | None = None
+    #: Set when the service recognises a repeated request by its key.
+    idempotency: RestIdempotency | None = None
     input_schema: dict[str, Any] = Field(default_factory=lambda: dict(EMPTY_OBJECT_SCHEMA))
 
     @property
@@ -137,6 +185,10 @@ class RestOperation(BaseModel):
         if self.read_risk is not None and self.may_write:
             raise ValueError(
                 f"operation {self.name!r}: read_risk is only for GET operations that read"
+            )
+        if self.idempotency is not None and not self.may_write:
+            raise ValueError(
+                f"operation {self.name!r}: idempotency is only for operations that write"
             )
         check_schema(self.input_schema)
         properties = self.input_schema.get("properties", {})
@@ -208,6 +260,16 @@ class RestConnectorConfig(BaseModel):
                 )
             if self.auth.header and self.auth.header.lower() in {h.lower() for h in self.headers}:
                 raise ValueError(f"connector {self.name!r}: auth header also in headers")
+        taken = {h.lower() for h in self.headers} | {"accept", "user-agent", "content-type"}
+        if self.auth is not None and self.auth.header:
+            taken.add(self.auth.header.lower())
+        for operation in self.operations:
+            key = operation.idempotency
+            if key is not None and key.header.lower() in taken:
+                raise ValueError(
+                    f"connector {self.name!r}: operation {operation.name!r} sends its "
+                    f"idempotency key in {key.header!r}, which is already used"
+                )
         return self
 
 
@@ -272,10 +334,12 @@ class RestConnector:
         for name in operation.path_parameters:
             value = arguments.get(name)
             if isinstance(value, (dict, list)) or value is None:
-                raise ToolError(f"path parameter {name!r} must be a single value")
+                raise ToolError(
+                    f"path parameter {name!r} must be a single value", effect=_NO_EFFECT
+                )
             text = _scalar(value)
             if text in ("", ".", ".."):
-                raise ToolError(f"path parameter {name!r} has an invalid value")
+                raise ToolError(f"path parameter {name!r} has an invalid value", effect=_NO_EFFECT)
             path = path.replace("{" + name + "}", quote(text, safe=""))
         rest = {k: v for k, v in arguments.items() if k not in placeholders}
         url = self.config.base_url + path
@@ -288,27 +352,46 @@ class RestConnector:
                 if item is None:
                     continue
                 if isinstance(item, (dict, list)):
-                    raise ToolError(f"query parameter {key!r} must be a value or a list of values")
+                    raise ToolError(
+                        f"query parameter {key!r} must be a value or a list of values",
+                        effect=_NO_EFFECT,
+                    )
                 params.append((key, _scalar(item)))
         return url, {"params": params}
 
-    async def request(self, operation: RestOperation, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def request(
+        self,
+        operation: RestOperation,
+        arguments: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         url, extra = self.build_request(operation, arguments)
+        headers = self._headers
+        if operation.idempotency is not None and idempotency_key is not None:
+            headers = headers | operation.idempotency.headers(idempotency_key)
         host = urlsplit(self.config.base_url).hostname or ""
         if not self.config.allow_private_network:
             try:
                 await ensure_public_host(host, self._resolve)
             except UnsafeHostError as exc:
-                raise ToolError(str(exc)) from None
+                raise ToolError(str(exc), effect=_NO_EFFECT) from None
         try:
             async with self._client.stream(
-                operation.method, url, headers=self._headers, **extra
+                operation.method, url, headers=headers, **extra
             ) as response:
                 body = await self._read_limited(response)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            # No connection, so nothing was sent.
+            raise ToolError(f"request to {self.config.name} timed out", effect=_NO_EFFECT) from None
         except httpx.TimeoutException:
             raise ToolError(f"request to {self.config.name} timed out") from None
         except httpx.HTTPError as exc:
-            raise ToolError(f"network error calling {self.config.name}: {exc}") from None
+            never_sent = isinstance(exc, (httpx.ConnectError, httpx.UnsupportedProtocol))
+            raise ToolError(
+                f"network error calling {self.config.name}: {exc}",
+                effect=_NO_EFFECT if never_sent else Effect.UNKNOWN,
+            ) from None
 
         status = response.status_code
         if 300 <= status < 400:
@@ -317,7 +400,10 @@ class RestConnector:
         if status >= 400:
             excerpt = content if isinstance(content, str) else _compact(content)
             excerpt = " ".join(str(excerpt).split())[:_ERROR_EXCERPT]
-            raise ToolError(f"HTTP {status} from {self.config.name}: {excerpt}".rstrip(": "))
+            raise ToolError(
+                f"HTTP {status} from {self.config.name}: {excerpt}".rstrip(": "),
+                effect=_effect_of(status, operation),
+            )
         return {"status": status, "body": content}
 
     async def _read_limited(self, response: httpx.Response) -> bytes:
@@ -327,13 +413,26 @@ class RestConnector:
         async for chunk in response.aiter_bytes():
             size += len(chunk)
             if size > limit:
-                raise ToolError(f"response from {self.config.name} is larger than {limit} bytes")
+                raise ToolError(
+                    f"response from {self.config.name} is larger than {limit} bytes",
+                    effect=Effect.DONE if response.is_success else Effect.UNKNOWN,
+                )
             chunks.append(chunk)
         return b"".join(chunks)
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
+
+
+def _effect_of(status: int, operation: RestOperation) -> Effect:
+    """Whether a request answered with an error ``status`` did something."""
+    if status == 409 and operation.idempotency is not None:
+        # The first request with this key is still being processed.
+        return Effect.UNKNOWN
+    if 400 <= status < 500 and status != 408:
+        return Effect.NONE
+    return Effect.UNKNOWN
 
 
 def _scalar(value: Any) -> str:
@@ -375,6 +474,8 @@ class RestOperationTool(Tool):
         self.input_schema = operation.input_schema
         self.access = operation.effective_access
         self.read_risk = operation.read_risk
+        if operation.idempotency is not None:
+            self.idempotency_window = operation.idempotency.valid_for_seconds
 
     @property
     def risk(self) -> ToolRisk:
@@ -382,3 +483,20 @@ class RestOperationTool(Tool):
 
     async def invoke(self, arguments: dict[str, Any]) -> Any:
         return await self._connector.request(self._operation, arguments)
+
+    async def perform(self, arguments: dict[str, Any], *, idempotency_key: str) -> Any:
+        return await self._connector.request(
+            self._operation, arguments, idempotency_key=idempotency_key
+        )
+
+    def target(self) -> dict[str, Any]:
+        config, operation = self.connector_config, self._operation
+        return {
+            "base_url": config.base_url,
+            "method": operation.method,
+            "path": operation.path,
+            # Which account it acts as: the name of the variable, not its value.
+            "auth": config.auth.model_dump() if config.auth is not None else None,
+            "headers": config.headers,
+            "idempotency": operation.idempotency.model_dump() if operation.idempotency else None,
+        }

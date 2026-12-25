@@ -163,6 +163,32 @@ def test_summaries_by_model_day_and_run(ledger):
     assert meter.summary("initech").total.calls == 0
 
 
+def test_usage_by_agent_and_a_ledger_from_before_agents():
+    db = SQLiteDatabase(":memory:")
+    # The table as it was created before calls were attributed to agents.
+    db.executescript(
+        "CREATE TABLE llm_usage (id TEXT PRIMARY KEY, at TEXT NOT NULL, tenant_id TEXT, "
+        "run_id TEXT, task_id TEXT, kind TEXT NOT NULL, provider TEXT NOT NULL, "
+        "model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, "
+        "completion_tokens INTEGER NOT NULL, cost REAL);"
+        "INSERT INTO llm_usage VALUES ('old', '2026-12-01T00:00:00+00:00', 'acme', 'r0', 't0', "
+        "'chat', 'openai', 'gpt-4o-mini', 5, 0, 0.1);"
+    )
+    SQLiteUsageStore(db)
+    meter = UsageMeter(PRICES, SQLiteUsageStore(db), clock=Clock())  # twice: added once
+    with use_usage_scope(tenant_id="acme", run_id="r1", agent="planner"):
+        meter.record("chat", "openai", "gpt-4o-mini", prompt_tokens=1)
+        with use_usage_scope(task_id="t1", agent="analyst"):
+            meter.record("chat", "openai", "gpt-4o-mini", prompt_tokens=10)
+            meter.record("chat", "openai", "gpt-4o-mini", prompt_tokens=10)
+
+    groups = {
+        g.key: (g.calls, g.prompt_tokens) for g in meter.summary("acme", group_by="agent").groups
+    }
+    assert groups == {"-": (1, 5), "planner": (1, 1), "analyst": (2, 20)}
+    db.close()
+
+
 # The router, the embedder and runs.
 
 
@@ -244,5 +270,5 @@ def test_a_run_adds_up_its_cost_and_attributes_every_call():
         "unpriced_calls": 0,
     }
     planning, task = meter.store.records(tenant_id="acme", since=None, until=None)
-    assert (planning.run_id, planning.task_id) == (run.id, None)
-    assert (task.run_id, task.task_id) == (run.id, "t1")
+    assert (planning.run_id, planning.task_id, planning.agent) == (run.id, None, "planner")
+    assert (task.run_id, task.task_id, task.agent) == (run.id, "t1", "analyst")

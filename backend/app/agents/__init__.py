@@ -21,7 +21,10 @@ from .base import (
     AgentTask,
     ChatClient,
     HistoryMessage,
+    TaskCheckpoint,
     TaskInput,
+    TaskProgress,
+    TaskSuspended,
     forget_answer,
 )
 from .browser import BrowserAgent, BrowserError, BrowserSettings, Page, SafeFetcher
@@ -60,7 +63,10 @@ __all__ = [
     "ReviewerAgent",
     "StructuredOutputError",
     "forget_answer",
+    "TaskCheckpoint",
     "TaskInput",
+    "TaskProgress",
+    "TaskSuspended",
     "UnknownAgentError",
     "build_specialists",
     "parse_json_object",

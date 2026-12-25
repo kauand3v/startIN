@@ -91,10 +91,10 @@ All off by default. The backend does not start when a flag is on without the one
 
 | Variable | Turns on | Needs |
 |---|---|---|
-| `RUNS_API_ENABLED` | Agent runs, audit, usage and Slack endpoints | A key, see [API access](#api-access) |
+| `RUNS_API_ENABLED` | Agent runs, agents, audit, usage and Slack endpoints | A key, see [API access](#api-access) |
 | `MEMORY_ENABLED` | Conversations and persistent runs | `RUNS_API_ENABLED` |
 | `KNOWLEDGE_ENABLED` | Documents, search, citations | `RUNS_API_ENABLED`, Qdrant, an embedding model |
-| `TOOLS_ENABLED` | Tools and approvals | `RUNS_API_ENABLED`, a tools file |
+| `TOOLS_ENABLED` | Tools, approvals and the record of operations | `RUNS_API_ENABLED`, a tools file |
 | `METRICS_ENABLED` | `/metrics` | `METRICS_TOKEN` |
 | `MULTIMODAL_ENABLED` | The base for the three below. No route by itself | `RUNS_API_ENABLED` |
 | `VOICE_ENABLED` | Audio transcription | `MULTIMODAL_ENABLED`, `STT_MODEL` |
@@ -107,9 +107,10 @@ All off by default. The backend does not start when a flag is on without the one
 |---|---|---|
 | `AUTH_MODE` | `shared_key` for development, `api_keys` for everything else | `shared_key` |
 | `RUNS_API_KEY` | The shared key, 32 characters or more | none |
-| `RUNS_API_MAX_ACTIVE` | Runs in flight, all tenants | `10` |
+| `RUNS_API_MAX_ACTIVE` | Runs in flight, all tenants. Runs that wait for a person do not count | `10` |
 | `RUNS_MAX_ACTIVE_PER_TENANT` | Runs in flight, one tenant | none |
 | `TENANT_PERMISSIONS_PATH` | [Tenant permissions](governance.md#tenant-permissions) file | none, everything allowed |
+| `AGENT_REGISTRY_PATH` | [Agent registry](agent-governance.md#the-agent-registry) file | none, all built-in agents run |
 | `METRICS_TOKEN` | Bearer token of `/metrics`, 32 characters or more | none |
 
 ## Models
@@ -137,7 +138,7 @@ All off by default. The backend does not start when a flag is on without the one
 | `MAX_PLAN_TASKS` | Tasks in a plan | `8` |
 | `AGENT_TASK_TIMEOUT_SECONDS` | Time limit per task attempt | `120` |
 | `AGENT_TASK_RETRIES` / `AGENT_TASK_RETRY_BACKOFF_SECONDS` | Retries after a provider outage / first wait, doubled each time | `1` / `2` |
-| `RUN_TIMEOUT_SECONDS` | Time limit per run | `600` |
+| `RUN_TIMEOUT_SECONDS` | Time limit per run, without the time it waits for a person | `600` |
 | `RUN_MAX_TOKENS` | Token budget per run | none |
 | `REVIEW_RESULTS` | Let the Reviewer check results | `true` |
 | `TRACE_MAX_SPANS` | Trace spans kept per run | `500` |
@@ -182,6 +183,8 @@ All off by default. The backend does not start when a flag is on without the one
 | `TOOL_MAX_CALLS_PER_TASK` | Calls per task, 1 to 50 | `5` |
 | `TOOL_MAX_RESULT_CHARS` | Longest result given to the model | `8000` |
 | `TOOL_APPROVAL_TTL_SECONDS` | Life of an approval request | `86400` |
+| `TOOL_APPROVAL_SECOND_PERSON` | `true`: whoever started or resumed a run cannot approve what it asks for. Needs `AUTH_MODE=api_keys` | `false` |
+| `TOOL_IDEMPOTENT_ATTEMPTS` | Most times one action is sent to a service [declared](execution-recovery.md#when-an-action-is-sent-again) as recognising repeats. `1` never sends again | `3` |
 
 Each connector also reads the variable its `secret_env` names.
 

@@ -58,7 +58,9 @@ startIN is the layer between the two. It does not train a model and it is not a 
 | **[Planning](docs/orchestration.md)** | Turns an objective into tasks with dependencies, checks the plan and runs independent tasks in parallel |
 | **[Knowledge](docs/knowledge-memory.md)** | Searches the PDFs you upload and cites file, page and excerpt |
 | **[Tools](docs/governance.md)** | Calls your REST applications and Slack, with fixed addresses and validated arguments |
-| **[Human approval](docs/governance.md#human-approval)** | Holds writes until somebody approves them, in the API or in Slack |
+| **[Human approval](docs/governance.md#human-approval)** | Holds writes until somebody approves them, in the API or in Slack. The run waits, and goes on after the decision |
+| **[Agent governance](docs/agent-governance.md)** | Gives each agent an owner, limits and an expiry date, and lets an administrator suspend it at once |
+| **[Safe recovery](docs/execution-recovery.md)** | Records every action before it is sent, so that a retry, a resume or a restart does not repeat it |
 | **[Model choice](docs/providers.md)** | Four providers, one chain of models per agent, automatic fallback |
 | **[Tenants and roles](docs/security.md)** | Separates the data, tools and agents of each tenant, with four roles for API keys |
 | **[Evidence](docs/execution-engine.md#observing-a-run)** | Keeps a timeline, tokens, cost and an append-only audit log |
@@ -120,7 +122,7 @@ In every diagram, lime is an agent, coral is a control that can stop something, 
 | **Reviewer** | Compares the result with the objective, and cited claims with their source |
 | **Guardian** | Rules, with no model behind them. Blocks credentials and the patterns you forbid |
 
-Each agent can use its own model. A new agent needs code: agents cannot be added through configuration yet. More in [Agent system](docs/agent-system.md).
+Each agent can use its own model. An optional file registers who answers for each agent, what it may do and until when. It limits the built-in agents: a new agent still needs code. More in [Agent system](docs/agent-system.md) and [Agent governance](docs/agent-governance.md).
 
 ## Execution lifecycle
 
@@ -135,10 +137,13 @@ stateDiagram-v2
     direction LR
     [*] --> planning
     planning --> running
+    running --> waiting: needs a person
+    waiting --> running: decided
     running --> reviewing
     reviewing --> completed
     planning --> failed
     running --> failed
+    waiting --> failed
     reviewing --> failed
     failed --> planning: resume, as a new run
     completed --> [*]
@@ -147,7 +152,7 @@ stateDiagram-v2
 A run is asynchronous: the API answers `202` and you poll for the result. Time, tool calls and parallel tasks are limited, and a token budget can be set. A failed or cancelled run can be resumed without paying again for the tasks that succeeded.
 
 > [!WARNING]
-> Resuming starts unfinished tasks from the beginning. If one of them had already sent an action to another system, it can send it again. startIN does not promise that an action happens exactly once. [Read this before you resume](docs/execution-engine.md#resume).
+> startIN does not promise that an action happens exactly once in another system. It does not repeat one that was done. If the connection drops or the server stops while an action is being sent, nobody can tell from here whether it happened. Then a person has to check, unless you declared that the other system recognises repeated requests. [What is guaranteed](docs/execution-recovery.md#what-is-guaranteed).
 
 ## Governance and human approval
 
@@ -160,9 +165,9 @@ Nothing is allowed by default. A tool call passes six controls, and each of them
 5. A **person** approved it, if it changes something. This is the default for every write, and an operator can switch it off per tool.
 6. The **address**, method and path are the ones the operator fixed.
 
-A pending approval shows the exact arguments. On approval every check runs again and the call is sent at most once, even when two people press the button together. If it is interrupted, startIN marks it as failed and does not send it again, but the action may already have happened. If nobody decides within 24 hours, the request expires.
+A pending approval shows the exact arguments. Approving does not lift any limit: every check runs again at that moment, and two people pressing the button together send the call once. If nobody can tell whether an approved action happened, a person looks and [says so](docs/execution-recovery.md#settling-an-action-in-doubt). If nobody decides within 24 hours, the request expires.
 
-A run does not wait for the decision. It finishes and lists what is pending, and approving executes that action without continuing the run. [Governance](docs/governance.md) has the whole model, with roles and the audit log.
+The run waits for the decision and then goes on by itself, with the result of the action or with the refusal. With `MEMORY_ENABLED` it also survives a restart of the backend. A waiting run takes no agent's place, and the wait does not count against its time limit. [Governance](docs/governance.md) has the whole model, with roles and the audit log.
 
 ## Knowledge and memory
 
@@ -349,7 +354,7 @@ curl "localhost:8000/api/v1/approvals?status=pending" "${H[@]}"
 curl -X POST localhost:8000/api/v1/approvals/<approval id>/approve "${H[@]}"
 ```
 
-The note is written by the last command and not before it.
+The run is `waiting` until then. The note is written by the last command and not before it, and the run goes on to its result.
 
 </details>
 
@@ -386,7 +391,7 @@ Every endpoint, with captured responses, is in the [API reference](docs/api-refe
 |---|---|
 | Run it | [Getting started](docs/getting-started.md), [Configuration](docs/configuration.md), [Deployment](docs/deployment.md) |
 | Understand it | [Architecture](docs/architecture.md), [Agent system](docs/agent-system.md), [Orchestration](docs/orchestration.md), [Execution engine](docs/execution-engine.md) |
-| Control it | [Governance](docs/governance.md), [Security](docs/security.md), [Providers](docs/providers.md) |
+| Control it | [Governance](docs/governance.md), [Agent governance](docs/agent-governance.md), [Approvals and recovery](docs/execution-recovery.md), [Security](docs/security.md), [Providers](docs/providers.md) |
 | Build on it | [API reference](docs/api-reference.md), [Knowledge and memory](docs/knowledge-memory.md), [Frontend](docs/frontend.md) |
 | Follow it | [Changelog](CHANGELOG.md), [Roadmap](docs/roadmap.md), [Documentation policy](docs/DOCUMENTATION_MAINTENANCE.md) |
 
@@ -396,8 +401,7 @@ The [documentation index](docs/README.md) lists every page.
 
 | State | What |
 |---|---|
-| **Done** | Orchestration, knowledge, memory, tools, approvals, security, observability, audio and image stages, the Control Center |
-| **In progress**, not on `main` | A registry of governed agents. A record of operations, so that a resumed run does not repeat an action |
+| **Done** | Orchestration, knowledge, memory, tools, approvals, governed agents, runs that wait for a person and go on, security, observability, audio and image stages, the Control Center |
 | **Planned** | A first release, documents as run input, streaming, PostgreSQL, more connectors |
 | **Blocked** | Several backends, until PostgreSQL is in place |
 

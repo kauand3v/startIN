@@ -13,8 +13,12 @@ from .approvals import ApprovalNotifier, ApprovalService, ApprovalStore, InMemor
 from .base import Tool
 from .config import ToolsConfig, ToolsSettings
 from .executor import ToolCallObserver, ToolExecutor, ToolGuard
+from .operations import OperationJournal
 from .registry import ApprovalPolicy, ToolPermissions, ToolRegistry
 from .rest import RestConnector
+
+#: How long closing waits for approved calls that are running.
+APPROVED_GRACE_SECONDS = 5.0
 
 
 @dataclass
@@ -30,6 +34,7 @@ class Tooling:
         return self.executor.registry
 
     async def aclose(self) -> None:
+        await self.approvals.drain(APPROVED_GRACE_SECONDS)
         for connector in self.connectors:
             await connector.aclose()
 
@@ -46,8 +51,13 @@ def build_tooling(
     resolver: Resolver = system_resolver,
     audit: AuditLog | None = None,
     metrics: ToolCallObserver | None = None,
+    operations: OperationJournal | None = None,
 ) -> Tooling:
     """Connectors from ``config`` plus ``extra_tools`` (built-in integrations).
+
+    ``operations`` is where actions are recorded; it should be on the same
+    database as ``store``, so that an approval and its operation change
+    together.
 
     Fails at startup on a missing credential, a grant that matches no tool or
     an approval override for an unknown tool.
@@ -63,6 +73,7 @@ def build_tooling(
         ttl_seconds=settings.approval_ttl_seconds,
         notifier=notifier,
         audit=audit,
+        second_person=settings.approval_second_person,
     )
     executor = ToolExecutor(
         registry,
@@ -73,5 +84,6 @@ def build_tooling(
         approvals=approvals,
         audit=audit,
         metrics=metrics,
+        operations=operations,
     )
     return Tooling(executor=executor, approvals=approvals, connectors=connectors)

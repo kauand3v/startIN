@@ -1,4 +1,4 @@
-"""Command line for operators: manage API keys.
+"""Command line for operators: manage API keys and stop agents.
 
 Run from ``backend/`` (or inside the backend container), with the same
 ``SQLITE_PATH`` as the server::
@@ -7,6 +7,10 @@ Run from ``backend/`` (or inside the backend container), with the same
         [--expires-in-days 90]
     python -m app.security keys list [--tenant acme]
     python -m app.security keys revoke <key id>
+    python -m app.security agents suspend <agent> --reason "..." (--tenant acme | --all-tenants)
+    python -m app.security agents reinstate <agent> (--tenant acme | --all-tenants)
+    python -m app.security agents list
+    python -m app.security agents revisions [<agent>]
 
 ``create`` prints the new key once; only its hash is stored. ``--role`` is
 one of ``viewer``, ``member`` (the default), ``approver`` or ``admin`` (see
@@ -14,6 +18,13 @@ one of ``viewer``, ``member`` (the default), ``approver`` or ``admin`` (see
 revoke the old one. Every change is
 recorded in the audit log with the actor ``cli``. Keys are managed here, not
 over HTTP, so that a leaked API key can never mint or revoke keys.
+
+``agents suspend`` counts at once in a running server that uses the same
+database: the agent starts no more tasks or tool calls, and the result of a
+task in progress is not used (see :mod:`app.governance`). ``--all-tenants``
+is only possible here, and no tenant can lift it. ``agents list`` shows the
+suspensions in force, and ``agents revisions`` every definition the server
+was started with, so the revision recorded with a run can be looked up.
 """
 
 from __future__ import annotations
@@ -25,6 +36,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TextIO
 
 from app.core.db import SQLiteDatabase
+from app.core.tenancy import validate_tenant_id
+from app.governance import (
+    ALL_TENANTS,
+    AgentGovernance,
+    AlreadySuspendedError,
+    NotSuspendedError,
+    SQLiteGovernanceStore,
+)
 
 from .api_keys import APIKey, APIKeyStore
 from .audit import AuditLog, SQLiteAuditStore
@@ -56,7 +75,74 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--tenant", help="only the keys of this tenant")
     revoke = keys.add_parser("revoke", help="revoke a key; it stops working at once")
     revoke.add_argument("key_id")
+
+    agents = groups.add_parser("agents", help="suspend or reinstate agents").add_subparsers(
+        dest="command", required=True
+    )
+    suspend = agents.add_parser("suspend", help="stop an agent at once")
+    reinstate = agents.add_parser("reinstate", help="lift a suspension")
+    for command in (suspend, reinstate):
+        command.add_argument("agent")
+        scope = command.add_mutually_exclusive_group(required=True)
+        scope.add_argument("--tenant", help="for this tenant only")
+        scope.add_argument("--all-tenants", action="store_true", help="for every tenant")
+    suspend.add_argument("--reason", required=True, help="why (kept, and audited)")
+    agents.add_parser("list", help="list the suspensions in force")
+    revisions = agents.add_parser("revisions", help="list the definitions agents have run with")
+    revisions.add_argument("agent", nargs="?", help="only this agent")
     return parser
+
+
+def _known_agents() -> list[str]:
+    from app.agents import BrowserAgent
+    from app.agents.specialists import SPECIALISTS
+
+    return sorted([*(spec.name for spec in SPECIALISTS), BrowserAgent.name])
+
+
+def _agents(args: argparse.Namespace, db: SQLiteDatabase, out: TextIO) -> int:
+    store = SQLiteGovernanceStore(db)
+    if args.command == "list":
+        print(f"{'agent':<12} {'tenant':<20} {'since':<17} {'by':<18} reason", file=out)
+        for s in store.suspensions():
+            tenant = "(all tenants)" if s.scope == ALL_TENANTS else s.scope
+            since = s.suspended_at.strftime("%Y-%m-%d %H:%M")
+            print(
+                f"{s.agent:<12} {tenant:<20} {since:<17} {s.suspended_by:<18} {s.reason}", file=out
+            )
+        return 0
+    if args.command == "revisions":
+        for r in store.revisions(args.agent):
+            seen = r.first_seen_at.strftime("%Y-%m-%d %H:%M")
+            print(f"{r.agent} {r.revision} version {r.version}, first seen {seen}", file=out)
+            print(f"  {r.definition}", file=out)
+        return 0
+    if args.agent not in (known := _known_agents()):
+        # A typo must not look like a stopped agent.
+        print(f"error: no agent {args.agent!r} (agents: {', '.join(known)})", file=sys.stderr)
+        return 2
+    governance = AgentGovernance(store, audit=AuditLog(SQLiteAuditStore(db)))
+    where = "every tenant" if args.all_tenants else f"tenant {args.tenant}"
+    try:
+        scope = ALL_TENANTS if args.all_tenants else validate_tenant_id(args.tenant)
+        if args.command == "suspend":
+            governance.suspend(args.agent, scope=scope, reason=args.reason, actor=ACTOR)
+            print(f"Suspended agent {args.agent} for {where}.", file=out)
+        else:
+            governance.reinstate(args.agent, scope=scope, actor=ACTOR)
+            print(f"Reinstated agent {args.agent} for {where}.", file=out)
+            left = governance.suspensions(args.agent, None if args.all_tenants else scope)
+            if left:
+                print("It is still suspended for every tenant.", file=out)
+    except AlreadySuspendedError:
+        print(f"Agent {args.agent} was already suspended for {where}.", file=out)
+    except NotSuspendedError:
+        print(f"error: agent {args.agent} is not suspended for {where}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _row(key: APIKey, now: datetime) -> str:
@@ -78,6 +164,8 @@ def run(argv: Sequence[str] | None = None, *, out: TextIO = sys.stdout) -> int:
         args.db = Settings().sqlite_path
     db = SQLiteDatabase(args.db)
     try:
+        if args.group == "agents":
+            return _agents(args, db, out)
         store = APIKeyStore(db)
         audit = AuditLog(SQLiteAuditStore(db))
         now = datetime.now(UTC)

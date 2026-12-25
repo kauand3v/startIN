@@ -4,6 +4,10 @@ Only the methods the integration uses: ``chat.postMessage``, ``chat.update``,
 ``chat.postEphemeral`` and ``conversations.history``. Slack answers most
 errors with HTTP 200 and ``{"ok": false, "error": "<code>"}``; those, rate
 limits and network errors are raised as :class:`SlackError`.
+
+``chat.postMessage`` takes no idempotency key, so a message whose sending
+ended without a clear answer is never sent again
+(:attr:`SlackError.refused` says when Slack clearly did nothing).
 """
 
 from __future__ import annotations
@@ -15,9 +19,20 @@ import httpx
 SLACK_API_URL = "https://slack.com/api"
 
 
+#: Answers after which the method may have done its work anyway. Slack says of
+#: ``fatal_error`` that some aspect of the operation may have succeeded, and
+#: the others say nothing about it.
+_UNCLEAR = frozenset(
+    {"internal_error", "fatal_error", "service_unavailable", "request_timeout", "unknown_error"}
+)
+
+
 class SlackError(Exception):
-    def __init__(self, code: str, message: str | None = None):
+    """``refused``: Slack said no, or was never reached, so nothing was done."""
+
+    def __init__(self, code: str, message: str | None = None, *, refused: bool = False):
         self.code = code
+        self.refused = refused
         super().__init__(message or f"Slack API error: {code}")
 
 
@@ -54,17 +69,31 @@ class SlackClient:
                 response = await self._client.post(url, data=payload, headers=headers)
             else:
                 response = await self._client.post(url, json=payload, headers=headers)
-        except httpx.TimeoutException:
-            raise SlackError("timeout", f"Slack {method} timed out") from None
+        except httpx.TimeoutException as exc:
+            raise SlackError(
+                "timeout",
+                f"Slack {method} timed out",
+                refused=isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)),
+            ) from None
         except httpx.HTTPError as exc:
             raise SlackError(
-                "network_error", f"network error calling Slack {method}: {exc}"
+                "network_error",
+                f"network error calling Slack {method}: {exc}",
+                refused=isinstance(exc, httpx.ConnectError),
             ) from None
         if response.status_code == 429:
             retry = response.headers.get("retry-after", "?")
-            raise SlackError("ratelimited", f"Slack rate limit on {method}; retry after {retry}s")
+            raise SlackError(
+                "ratelimited",
+                f"Slack rate limit on {method}; retry after {retry}s",
+                refused=True,
+            )
         if response.status_code >= 400:
-            raise SlackError("http_error", f"Slack {method} answered HTTP {response.status_code}")
+            raise SlackError(
+                "http_error",
+                f"Slack {method} answered HTTP {response.status_code}",
+                refused=response.status_code < 500 and response.status_code != 408,
+            )
         try:
             data = response.json()
         except ValueError:
@@ -72,7 +101,8 @@ class SlackClient:
         if not isinstance(data, dict):
             raise SlackError("invalid_response", f"Slack {method} returned invalid JSON")
         if not data.get("ok"):
-            raise SlackError(str(data.get("error") or "unknown_error"))
+            code = str(data.get("error") or "unknown_error")
+            raise SlackError(code, refused=code not in _UNCLEAR)
         return data
 
     async def post_message(

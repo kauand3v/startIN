@@ -116,7 +116,7 @@ This is a check of the evidence in the repository, not legal advice.
 |---|---|---|
 | The path of the Quickstart was never recorded with a real model in Docker | A first user may find a problem that no test shows | One run on a machine with Docker, written down |
 | `KoreAI` is still the name in the interface, in the agents' prompts, in the image names and in the package metadata | Two names for one product. Another company sells an agent platform called Kore.ai | A decision on the rename before the first release |
-| The governance and interface work are finished or in progress outside `main` | Both touch pages of this work. The READMEs describe `main` without them | [What to change then](#when-the-governance-work-is-merged) |
+| The interface work is in progress outside `main` | It touches pages of this work. The READMEs describe `main` without it | Its merge |
 | `prototypes/` and `/dashboard` are still on `main` | Readers can take old code and simulated numbers for the product | Issue #2 and the new interface |
 | Data has no retention limit, requests are not rate limited, `/docs` needs no key | Known limits of a pre-alpha version | [Security](docs/security.md#known-gaps) and [Roadmap](docs/roadmap.md) |
 
@@ -126,26 +126,14 @@ This is a check of the evidence in the repository, not legal advice.
 |---|---|
 | Hero screenshot and demonstrations. The only real screen is plain and still says KoreAI, so the banner leads the README | The new Control Center is on `main` |
 | New Control Center, its routes and sign-in | The interface work is merged. Update [Frontend](docs/frontend.md), [Screenshots](docs/screenshots.md), the *Control Center* section of both READMEs and the API reference, and delete the concept image |
-| Registry of governed agents, record of operations, runs that continue after an approval | The governance work is merged. [What to change then](#when-the-governance-work-is-merged) |
 | The OpenAPI schema does not declare most error responses | A code change. The [API reference](docs/api-reference.md) lists them meanwhile |
 | Pages under `docs/` exist in English only | Decision of the owner |
 | `scripts/docs/check.py` does not run in CI | A change to `ci.yml`, which was out of scope |
 | Two sets of brand colours: this work uses the palette given for the README, and the interface in progress uses slightly different values | The owner picks one |
 
-## When the governance work is merged
+## After this work
 
-It exists as a diff outside `main`, with its own pages `docs/agent-governance.md` and `docs/execution-recovery.md`. Merging it on top of this work was tried on a copy: only `README.md` and `backend/README.md` conflict. Keep this version of `README.md`. In `backend/README.md`, keep both sets of changes.
-
-These sentences are true on `main` today and stop being true with that merge:
-
-| Today | Where to change it |
-|---|---|
-| A run does not wait for an approval, and approving does not continue it | Both READMEs, [Governance](docs/governance.md#approvals-and-the-run), [Orchestration](docs/orchestration.md#status-of-runs-and-tasks) (new status `waiting`) |
-| Resuming can repeat an action, and a crash loses the progress of a run | Both READMEs, [Execution engine](docs/execution-engine.md#resume), [Security](docs/security.md#known-gaps) |
-| An approval cannot be revoked | [Governance](docs/governance.md#limits) |
-| New agents need code | Both READMEs, [Agent system](docs/agent-system.md#limits). Check first what the registry allows |
-| 40 operations, and the current settings | [API reference](docs/api-reference.md), [Configuration](docs/configuration.md). `scripts/docs/check.py` lists each one that is missing |
-| Link to the two new pages, changelog, roadmap | [Index](docs/README.md), [CHANGELOG.md](CHANGELOG.md), [Roadmap](docs/roadmap.md) |
+The governance work came with [#30](https://github.com/kauand3v/startIN/pull/30), and with it the changes this report had listed for that moment: both READMEs, [Governance](docs/governance.md), [Agent system](docs/agent-system.md), [Orchestration](docs/orchestration.md), [Execution engine](docs/execution-engine.md), [Security](docs/security.md), [Architecture](docs/architecture.md), the [API reference](docs/api-reference.md), [Configuration](docs/configuration.md), the [Roadmap](docs/roadmap.md) and the [changelog](CHANGELOG.md). The rest of this report describes the work of 24 December 2026 as it was.
 
 ## Keep it true
 

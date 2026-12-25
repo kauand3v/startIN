@@ -18,7 +18,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -122,7 +123,8 @@ class FakeOllama:
                     }
                 ]
             elif messages[-1]["role"] == "tool":
-                content = "The note for contact c42 is waiting for approval."
+                done = json.loads(messages[-1]["content"])["status"] == "executed"
+                content = f"The note for contact c42 was {'added' if done else 'not added'}."
             else:
                 content = "Analysis complete."
         return 200, {
@@ -247,9 +249,9 @@ class Stack:
         raise AssertionError(f"run {run_id} stayed {run['status']}")
 
 
-@pytest.fixture(scope="module")
-def stack(tmp_path_factory) -> Iterator[Stack]:
-    tmp = tmp_path_factory.mktemp("e2e")
+@contextmanager
+def running_stack(tmp: Path, extra_env: Mapping[str, str] | None = None) -> Iterator[Stack]:
+    """The server, its fake model provider and its fake CRM, until the block ends."""
     db = tmp / "koreai.db"
     ollama, crm = FakeOllama(), FakeCRM()
     env = {
@@ -259,6 +261,7 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
         "CRM_API_TOKEN": CRM_TOKEN,
         "LLM_PRICES": json.dumps({"ollama/*": {"input": 1.0, "output": 2.0}}),
         "AGENT_TASK_RETRY_BACKOFF_SECONDS": "0",
+        **(extra_env or {}),
     }
     keys = {
         role: create_key(db, "acme", f"{role}-user", role)
@@ -266,7 +269,10 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
     }
     with pytest.MonkeyPatch.context() as mp:
         for name in list(os.environ):
-            if re.match(r"^(SLACK_|QDRANT_|BROWSER_|SANDBOX_|TENANT_PERMISSIONS_PATH$)", name):
+            if re.match(
+                r"^(SLACK_|QDRANT_|BROWSER_|SANDBOX_|TENANT_PERMISSIONS_PATH$|AGENT_REGISTRY_PATH$)",
+                name,
+            ):
                 mp.delenv(name)
         for name, value in env.items():
             mp.setenv(name, value)
@@ -303,6 +309,12 @@ def stack(tmp_path_factory) -> Iterator[Stack]:
             crm.server.shutdown()
 
 
+@pytest.fixture(scope="module")
+def stack(tmp_path_factory) -> Iterator[Stack]:
+    with running_stack(tmp_path_factory.mktemp("e2e")) as running:
+        yield running
+
+
 def test_the_server_is_healthy_and_requires_a_key(stack):
     assert stack.http.get("/health").status_code == 200
     assert stack.http.get("/api/v1/runs").status_code == 401
@@ -312,16 +324,18 @@ def test_the_server_is_healthy_and_requires_a_key(stack):
 
 def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
     run = stack.start("Record a follow-up for contact c42 [note]")
-    run = stack.wait(run["id"])
+    run = stack.wait(run["id"], ("waiting", "completed", "failed"))
 
-    # Planned by the (fake) model, executed by the analyst, approved by the Reviewer.
-    assert run["status"] == "completed", run["error"]
-    assert run["output"] == "The note for contact c42 is waiting for approval."
-    assert run["review"]["verdict"]["approved"] is True
+    # Planned by the (fake) model; the analyst's call needs a person, so the run waits.
+    assert run["status"] == "waiting", run["error"]
+    assert run["output"] is None and run["review"] is None
     (task,) = run["tasks"]
     (call,) = task["tool_calls"]
     assert (call["tool"], call["status"]) == ("crm.add_note", "pending_approval")
     assert run["approval_requests"] == [call["approval_id"]]
+    assert [(w["reason"], w["approval_id"], w["operation_id"]) for w in run["waiting_for"]] == [
+        ("approval", call["approval_id"], call["operation_id"])
+    ]
     assert stack.crm.notes == []  # nothing is done before a human approves
 
     # A member cannot approve; an approver can, and the tool then runs.
@@ -335,6 +349,16 @@ def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
     assert stack.crm.notes == [
         ("/contacts/c42/notes", f"Bearer {CRM_TOKEN}", {"text": "Call back on Monday"})
     ]
+
+    # The same run goes on with the result of the call, and is reviewed.
+    run = stack.wait(run["id"])
+    assert run["status"] == "completed", run["error"]
+    assert run["output"] == "The note for contact c42 was added."
+    assert run["review"]["verdict"]["approved"] is True
+    (call,) = run["tasks"][0]["tool_calls"]
+    assert (call["status"], call["approval_id"]) == ("executed", approval_id)
+    assert run["waiting_for"] == [] and run["waited_seconds"] > 0
+    assert len(stack.crm.notes) == 1
 
     # Planning, two agent turns (tool call, answer) and the review: 4 priced calls.
     assert run["cost"]["priced_calls"] == 4 and run["cost"]["unpriced_calls"] == 0
@@ -355,8 +379,16 @@ def test_a_planned_run_with_a_tool_call_approval_cost_and_trace(stack):
         "run.created",
         "tool.called",
         "approval.approved",
+        "run.waiting",
+        "run.continued",
         "access.denied",
     } <= actions
+
+
+def test_usage_is_attributed_to_the_agents(stack):
+    stack.wait(stack.start("Summarise the pipeline")["id"])
+    usage = stack.call("GET", "/api/v1/usage", "admin", params={"group_by": "agent"}).json()
+    assert {"analyst", "planner", "reviewer"} <= {g["key"] for g in usage["groups"]}
 
 
 def test_a_provider_outage_is_retried(stack):
