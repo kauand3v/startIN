@@ -7,6 +7,8 @@ one provider, while an invalid request would fail everywhere.
 
 from __future__ import annotations
 
+from app.security.secrets import redact
+
 from .types import Usage
 
 
@@ -23,12 +25,16 @@ class ConfigurationError(LLMError):
 
 
 class ProviderError(LLMError):
+    """What a provider said went wrong, without credentials: its message is
+    stored with the run and shown, and some providers repeat the key they were
+    sent."""
+
     retryable: bool = True
 
     def __init__(self, provider: str, message: str, *, status_code: int | None = None):
         self.provider = provider
         self.status_code = status_code
-        super().__init__(f"[{provider}] {message}")
+        super().__init__(redact(f"[{provider}] {message}"))
 
 
 class ProviderUnavailableError(ProviderError):

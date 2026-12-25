@@ -577,11 +577,12 @@ class ApprovalService:
         if self._runner is None:
             raise RuntimeError("no runner bound to the approval service")
         pending = self._pending(approval_id, tenant_id=tenant_id, any_tenant=any_tenant)
-        if self.second_person and decided_by in pending.requested_by:
+        if self.second_person and (not pending.requested_by or decided_by in pending.requested_by):
             self._audit("approval.refused", pending, actor=decided_by, outcome=AuditOutcome.DENIED)
             raise ApprovalForbiddenError(
-                "someone other than who started the run must approve it "
-                "(TOOL_APPROVAL_SECOND_PERSON)"
+                "someone other than who started the run must approve it"
+                + ("" if pending.requested_by else ", and it is not known who started it")
+                + " (TOOL_APPROVAL_SECOND_PERSON)"
             )
         approved = pending.model_copy(
             update={

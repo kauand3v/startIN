@@ -174,6 +174,7 @@ from app.observability.metrics import Metrics
 from app.observability.tracing import Trace, span, use_trace
 from app.observability.usage import UsageMeter, use_usage_scope
 from app.security.audit import AuditLog, AuditOutcome
+from app.security.secrets import redact
 from app.security.tenants import TenantPermissions, allowed_agents
 from app.tools import (
     UNSETTLED,
@@ -1599,7 +1600,9 @@ class Orchestrator:
                 except Exception as exc:
                     # A bug in an agent must not leave the run stuck in "running".
                     logger.exception("task crashed run_id=%s task=%s", run.id, state.id)
-                    state.fail(f"unexpected error: {type(exc).__name__}: {exc}", usage=spent)
+                    state.fail(
+                        redact(f"unexpected error: {type(exc).__name__}: {exc}"), usage=spent
+                    )
                 else:
                     # Suspended, or expired, while it worked: its result is not used.
                     if not self._stopped_by_policy(run, state, spent + result.usage):
