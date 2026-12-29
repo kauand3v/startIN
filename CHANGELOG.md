@@ -107,7 +107,7 @@ Version in the code: `0.1.0`, pre-alpha. December 2026.
 - Connectors and the Browser agent reach public addresses only, unless a connector is explicitly allowed otherwise. ([#8], [#10])
 - Approvals say whether images were involved, and the review says that it did not see them. ([#25])
 - The text in images is read locally and checked for credentials and blocked patterns before a model gets the image. This cannot be turned off in production. ([#27])
-- Vulnerabilities can be reported privately, through GitHub. [How to report](SECURITY.md#private-vulnerability-reporting). (Repository setting, confirmed on 29 December)
+- Vulnerabilities can be reported privately, through GitHub. [How to report](SECURITY.md#private-vulnerability-reporting). (Repository setting, confirmed on 29 December, [#32])
 
 ### Performance
 
@@ -175,3 +175,4 @@ From June to December 2026 the repository held Python, Go and TypeScript prototy
 [#29]: https://github.com/kauand3v/startIN/pull/29
 [#30]: https://github.com/kauand3v/startIN/pull/30
 [#31]: https://github.com/kauand3v/startIN/pull/31
+[#32]: https://github.com/kauand3v/startIN/pull/32
