@@ -133,7 +133,7 @@ Planned items are intentions, not promises, and have no dates.
 |---|---|---|
 | Keys, roles, tenant isolation, audit, secrets from files | **Completed** | |
 | gVisor sandbox for code | **Completed** | CI replaces Docker with a simulated process. Validate it on your host |
-| Private channel to report vulnerabilities | **Blocked** | The owner has to enable it in the repository settings. See [SECURITY.md](../SECURITY.md) |
+| Private channel to report vulnerabilities | **Completed** | GitHub's private vulnerability reporting. A repository setting, checked on 29 December 2026: it is on. No automated test covers it. [How to report](../SECURITY.md#private-vulnerability-reporting) |
 | Rate limiting of requests | **Planned** | Work in progress is limited, requests per second are not |
 | User accounts, single sign-on, custom roles, keys over HTTP | **Planned** | |
 | Protection against DNS rebinding | **Planned** | |

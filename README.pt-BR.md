@@ -415,7 +415,7 @@ Issues e pull requests são bem-vindos. [CONTRIBUTING.md](CONTRIBUTING.md) traz 
 
 ## Segurança
 
-Não relate uma vulnerabilidade em uma issue pública. O repositório ainda não tem um canal privado para relatos, e o [SECURITY.md](SECURITY.md) explica o que fazer até ter. As proteções e as lacunas conhecidas estão em [Segurança](docs/security.md).
+Não relate uma vulnerabilidade em uma issue pública. Envie o relato de forma privada pelo GitHub, como explica o [SECURITY.md](SECURITY.md). As proteções e as lacunas conhecidas estão em [Segurança](docs/security.md).
 
 ## Licença
 

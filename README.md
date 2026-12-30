@@ -413,7 +413,7 @@ Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the
 
 ## Security
 
-Do not report a vulnerability in a public issue. The repository has no private channel for reports yet, and [SECURITY.md](SECURITY.md) explains what to do until it has one. Protections and known gaps are in [Security](docs/security.md).
+Do not report a vulnerability in a public issue. Send it privately through GitHub, as [SECURITY.md](SECURITY.md) explains. Protections and known gaps are in [Security](docs/security.md).
 
 ## License
 
