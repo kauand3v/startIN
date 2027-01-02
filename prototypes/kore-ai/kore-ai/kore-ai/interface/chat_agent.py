@@ -1,5 +1,4 @@
 # interface/chat_agent.py
-import os
 from pathlib import Path
 from typing import List, Dict, Any
 
