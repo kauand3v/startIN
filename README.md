@@ -417,6 +417,6 @@ Do not report a vulnerability in a public issue. Send it privately through GitHu
 
 ## License
 
-The startIN Community Edition, which is the code in this repository, is released under the [MIT License](LICENSE). Copyright (c) 2026 Kauan Oliveira.
+The startIN Community Edition, which is the code in this repository, is released under the [MIT License](LICENSE). Copyright (c) 2027 Kauan Oliveira.
 
 Dependencies, container images and models keep their own licences. Llama 3.1, which the Quickstart downloads, comes under Meta's.
