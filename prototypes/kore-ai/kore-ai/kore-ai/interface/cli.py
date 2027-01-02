@@ -2,7 +2,6 @@
 import argparse
 import sys
 from pathlib import Path
-from typing import Optional
 
 from engine.kore_engine import KoreEngine
 from interface.chat_agent import KoreChatAgent
